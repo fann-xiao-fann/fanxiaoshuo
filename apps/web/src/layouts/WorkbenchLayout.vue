@@ -14,6 +14,7 @@ import {
   ConstructOutline,
   GitNetworkOutline,
   HardwareChipOutline,
+  LibraryOutline,
   PulseOutline,
 } from '@vicons/ionicons5';
 import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue';
@@ -72,6 +73,7 @@ function toggleCollapsed(): void {
 
 const NAV_ICONS = {
   '/books': BookOutline,
+  '/library': LibraryOutline,
   '/workflows': GitNetworkOutline,
   '/toolbox': ConstructOutline,
   '/models': HardwareChipOutline,

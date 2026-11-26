@@ -2,10 +2,12 @@
 import {
   KNOWLEDGE_CARD_CATEGORIES,
   KNOWLEDGE_CARD_CATEGORY_LABELS,
+  REFERENCE_PLATFORM_LABELS,
   knowledgeCardCategorySchema,
   type CreateKnowledgeCardInputPayload,
   type KnowledgeCardCategory,
   type KnowledgeCardDto,
+  type ReferenceBlueprintDto,
   type UpdateKnowledgeCardInputPayload,
   type UpsertBookOutlineInputPayload,
 } from '@fanxiaoshuo/shared';
@@ -23,16 +25,19 @@ import {
 } from 'naive-ui';
 import {
   AddOutline,
+  ArrowForwardOutline,
   ColorWandOutline,
   CreateOutline,
+  LinkOutline,
   SearchOutline,
   Star,
   StarOutline,
   TrashOutline,
 } from '@vicons/ionicons5';
-import { computed, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { describeError } from '@/api/errors';
+import { libraryApi } from '@/api/library';
 import { useBookBibleStore } from '@/stores/book-bible';
 import { useBookWorkspaceStore } from '@/stores/book-workspace';
 import { formatDateTime } from '@/utils/format';
@@ -48,6 +53,102 @@ function goToToolbox(): void {
   const bookId = workspace.book?.id ?? workspace.bookId;
   void router.push(bookId === null ? '/toolbox' : `/toolbox?bookId=${bookId}`);
 }
+
+/* -------------------------------------------------------------------------- */
+/*                          参考风格蓝图绑定栏状态                            */
+/* -------------------------------------------------------------------------- */
+
+/** 当前作品已挂载的拆书蓝图（`null` 表示未绑定）。 */
+const boundBlueprint = ref<ReferenceBlueprintDto | null>(null);
+const blueprintOptions = ref<Array<{ label: string; value: string }>>([]);
+const bindingLoading = ref(false);
+const bindingSaving = ref(false);
+const bindingError = ref<string | null>(null);
+
+const bindingValue = computed<string>(() => boundBlueprint.value?.id ?? '');
+
+/** 未绑定蓝图时展示的兜底选项（选中即解绑）。 */
+const UNBOUND_OPTION = { label: '未绑定（仅使用设定集与总大纲）', value: '' };
+
+/** 携当前作品直达参考书库拆书中心。 */
+function goToLibrary(): void {
+  void router.push('/library');
+}
+
+async function loadBlueprintBinding(): Promise<void> {
+  const bookId = workspace.bookId;
+  boundBlueprint.value = null;
+  blueprintOptions.value = [UNBOUND_OPTION];
+  bindingError.value = null;
+  if (bookId === null) {
+    return;
+  }
+  bindingLoading.value = true;
+  try {
+    const [binding, list] = await Promise.all([
+      libraryApi.getBookBinding(bookId),
+      libraryApi.listBlueprints({ pageSize: 50 }),
+    ]);
+    boundBlueprint.value = binding.blueprint;
+    const options = list.items.map((blueprint) => ({
+      label: `${blueprint.title} · ${REFERENCE_PLATFORM_LABELS[blueprint.platformFlavor]}`,
+      value: blueprint.id,
+    }));
+    // 已绑定蓝图可能不在首屏 50 条内，单独补一条避免下拉框显示空值
+    if (
+      binding.blueprint !== null &&
+      !options.some((option) => option.value === binding.blueprint?.id)
+    ) {
+      options.unshift({
+        label: `${binding.blueprint.title} · ${REFERENCE_PLATFORM_LABELS[binding.blueprint.platformFlavor]}`,
+        value: binding.blueprint.id,
+      });
+    }
+    blueprintOptions.value = [UNBOUND_OPTION, ...options];
+  } catch (error) {
+    bindingError.value = describeError(error);
+  } finally {
+    bindingLoading.value = false;
+  }
+}
+
+async function applyBlueprintBinding(blueprintId: string | null): Promise<void> {
+  const bookId = workspace.bookId;
+  if (bookId === null) {
+    return;
+  }
+  bindingSaving.value = true;
+  bindingError.value = null;
+  try {
+    const response = await libraryApi.setBookBinding(bookId, blueprintId);
+    boundBlueprint.value = response.blueprint;
+    message.success(
+      response.blueprint === null
+        ? '已解绑参考风格蓝图，写作恢复默认上下文'
+        : `已挂载蓝图「${response.blueprint.title}」`,
+    );
+  } catch (error) {
+    bindingError.value = describeError(error);
+    message.error(bindingError.value);
+  } finally {
+    bindingSaving.value = false;
+  }
+}
+
+function handleBindingSelect(value: string): void {
+  void applyBlueprintBinding(value.length === 0 ? null : value);
+}
+
+watch(
+  () => workspace.bookId,
+  () => {
+    void loadBlueprintBinding();
+  },
+);
+
+onMounted(() => {
+  void loadBlueprintBinding();
+});
 
 type BibleView = 'cards' | 'outline';
 const view = ref<BibleView>('cards');
@@ -315,6 +416,45 @@ async function saveOutlineDraft(): Promise<void> {
         </template>
         工具盒生成
       </n-button>
+    </div>
+
+    <div class="fx-lib-bindbar">
+      <div class="fx-lib-bindbar__head">
+        <span class="fx-lib-bindbar__title">
+          <n-icon size="13"><link-outline /></n-icon>
+          参考风格蓝图
+        </span>
+        <n-button size="tiny" quaternary title="前往参考书库导入素材并 AI 拆书" @click="goToLibrary">
+          去拆书
+          <template #icon>
+            <n-icon><arrow-forward-outline /></n-icon>
+          </template>
+        </n-button>
+      </div>
+      <div class="fx-lib-bindbar__row">
+        <n-select
+          size="small"
+          :value="bindingValue"
+          :options="blueprintOptions"
+          :loading="bindingLoading"
+          :disabled="bindingSaving || workspace.bookId === null"
+          style="flex: 1"
+          @update:value="handleBindingSelect"
+        />
+        <n-tag v-if="boundBlueprint !== null" size="tiny" round :bordered="false" type="info">
+          {{ REFERENCE_PLATFORM_LABELS[boundBlueprint.platformFlavor] }}
+        </n-tag>
+        <n-tag v-else size="tiny" round :bordered="false">未绑定</n-tag>
+      </div>
+      <p class="fx-lib-bindbar__hint">
+        <template v-if="boundBlueprint !== null">
+          已挂载「{{ boundBlueprint.title }}」：章内 AI 写作与批量流水线会自动注入其节奏、文风与原创护栏，切换即时生效。
+        </template>
+        <template v-else>
+          未绑定蓝图：写作只使用设定集与总大纲，绑定后可复用拆书提炼的节奏与文风规律。
+        </template>
+      </p>
+      <div v-if="bindingError !== null" class="fx-error-text">{{ bindingError }}</div>
     </div>
 
     <div class="fx-subtabs" role="tablist" aria-label="设定集子视图">
