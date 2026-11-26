@@ -485,6 +485,8 @@ function buildWorkflowInput(
     cards: context.cards,
     recentSummaries: context.recentSummaries,
     prevChapter: context.prevChapter,
+    // 作品绑定的拆书蓝图（未绑定为 null）：showrunner 拆细纲与 writer 成文共用同一节奏 / 文风约束。
+    referenceBlueprint: context.referenceBlueprint ?? null,
     chapter: {
       id: context.chapter.id,
       title: context.chapter.title || step.chapterTitleSnapshot,
