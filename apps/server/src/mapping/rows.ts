@@ -27,12 +27,15 @@ import {
   toolboxOutputSchema,
   toolboxRunStatusSchema,
   toolboxToolIdSchema,
+  chapterBlueprintSchema,
+  workflowDeslopReportSchema,
   workflowModeSchema,
   workflowPauseReasonSchema,
   workflowRunConfigSchema,
   workflowRunStatusSchema,
   workflowStepStageSchema,
   workflowStepStatusSchema,
+  workflowTemplateSchema,
   type ChapterSummarySource,
   type KnowledgeCardCategory,
   type ReferenceBlueprintData,
@@ -254,6 +257,7 @@ export function parseNullableNumeric(value: string | null | undefined): number |
 export function mapWorkflowRunRow(row: WorkflowRunRowWithBookTitle): WorkflowRunRecord {
   const parsedMode = workflowModeSchema.safeParse(row.mode);
   const parsedStatus = workflowRunStatusSchema.safeParse(row.status);
+  const parsedTemplate = workflowTemplateSchema.safeParse(row.template);
   const parsedPauseReason =
     row.pauseReason === null ? null : workflowPauseReasonSchema.safeParse(row.pauseReason);
 
@@ -264,7 +268,11 @@ export function mapWorkflowRunRow(row: WorkflowRunRowWithBookTitle): WorkflowRun
     // 非法枚举属于数据损坏：回退到最保守的可用取值，而非整页抛错
     mode: parsedMode.success ? parsedMode.data : FALLBACK_WORKFLOW_MODE,
     status: parsedStatus.success ? parsedStatus.data : 'failed',
+    // 历史行（迁移前创建）或缺列脏值统一归一为 `standard`
+    template: parsedTemplate.success ? parsedTemplate.data : 'standard',
     config: parseWorkflowRunConfig(row.configJson),
+    blueprintApproved: row.blueprintApproved === true,
+    approvedAt: row.approvedAt ?? null,
     totalSteps: row.totalSteps,
     completedSteps: row.completedSteps,
     failedSteps: row.failedSteps,
@@ -302,6 +310,9 @@ export function mapWorkflowStepRow(row: WorkflowStepRow): WorkflowStepRecord {
     criticPassed: row.criticPassed,
     criticSummary: row.criticSummary,
     criticIssues: toStringArray(row.criticIssuesJson),
+    // 旧批次 / 未规划为 null；脏 jsonb 退化为 null，避免详情接口整体 500
+    blueprint: parseBlueprintOrNull(row.blueprintJson),
+    deslopReport: parseDeslopReportOrNull(row.deslopReportJson),
     outputWordCount: row.outputWordCount,
     inputTokens: row.inputTokens,
     outputTokens: row.outputTokens,
@@ -318,6 +329,28 @@ export function mapWorkflowStepRow(row: WorkflowStepRow): WorkflowStepRecord {
 
 /** 批次模式脏数据兜底（非法值归入最轻量的 `outline_only`）。 */
 const FALLBACK_WORKFLOW_MODE: WorkflowMode = 'outline_only';
+
+/** `blueprint_json` → 结构化蓝图；`null` / 脏值统一退化为 `null`。 */
+function parseBlueprintOrNull(
+  value: unknown,
+): WorkflowStepRecord['blueprint'] {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const parsed = chapterBlueprintSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** `deslop_report_json` → 去 AI 味报告；`null` / 脏值统一退化为 `null`。 */
+function parseDeslopReportOrNull(
+  value: unknown,
+): WorkflowStepRecord['deslopReport'] {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const parsed = workflowDeslopReportSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
 
 /** `error_code` 文本 → 受控错误码（未知值归 null，避免详情接口整体 500）。 */
 function parseApiErrorCodeOrNull(value: string | null): WorkflowRunRecord['errorCode'] {

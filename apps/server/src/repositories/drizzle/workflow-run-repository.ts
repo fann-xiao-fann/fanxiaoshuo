@@ -3,6 +3,7 @@ import type { Database } from '../../db/client.js';
 import { books, workflowRuns, workflowSteps } from '../../db/schema.js';
 import { mapWorkflowRunRow, mapWorkflowStepRow } from '../../mapping/rows.js';
 import type {
+  ApproveWorkflowRunRecordInput,
   CreateWorkflowRunRecordInput,
   ResumeWorkflowRunRecordInput,
   WorkflowRunDetailRecord,
@@ -82,6 +83,9 @@ export function createDrizzleWorkflowRunRepository(db: Database): WorkflowRunRep
       const conditions = [
         ...(filter.bookId === undefined ? [] : [eq(workflowRuns.bookId, filter.bookId)]),
         ...(filter.status === undefined ? [] : [eq(workflowRuns.status, filter.status)]),
+        ...(filter.template === undefined
+          ? []
+          : [eq(workflowRuns.template, filter.template)]),
       ];
       const where = conditions.length === 0 ? undefined : and(...conditions);
 
@@ -116,6 +120,7 @@ export function createDrizzleWorkflowRunRepository(db: Database): WorkflowRunRep
           .values({
             bookId: input.bookId,
             mode: input.mode,
+            template: input.template,
             status: 'queued',
             configJson: input.config,
             totalSteps: input.steps.length,
@@ -250,7 +255,7 @@ export function createDrizzleWorkflowRunRepository(db: Database): WorkflowRunRep
 
       const now = new Date();
 
-      if (current.status === 'queued' || current.status === 'paused') {
+      if (current.status === 'queued' || current.status === 'paused' || current.status === 'awaiting_approval') {
         await db.transaction(async (tx) => {
           // 未执行 / 失败的步骤统一标记为跳过，已完成章节成果完整保留。
           await tx
@@ -336,6 +341,71 @@ export function createDrizzleWorkflowRunRepository(db: Database): WorkflowRunRep
       if (!retried) {
         return null;
       }
+      return loadDetail(runId);
+    },
+
+    async updateStepBlueprint(runId, stepId, blueprint) {
+      const now = new Date();
+      const rows = await db
+        .update(workflowSteps)
+        .set({ blueprintJson: blueprint, updatedAt: now })
+        .where(and(eq(workflowSteps.id, stepId), eq(workflowSteps.runId, runId)))
+        .returning();
+
+      const row = rows[0];
+      return row ? mapWorkflowStepRow(row) : null;
+    },
+
+    async approveRun(runId, input: ApproveWorkflowRunRecordInput) {
+      const current = await loadRunSummary(runId);
+      if (!current) {
+        return null;
+      }
+
+      const now = input.approvedAt;
+      const maxCostUsdPatch =
+        input.maxCostUsd === undefined
+          ? {}
+          : { maxCostUsd: toNullableNumericValue(input.maxCostUsd ?? null) };
+
+      await db.transaction(async (tx) => {
+        // 未完成步骤复位为待执行（**绝不清空 `blueprint_json`**），已完成步骤原样保留。
+        await tx
+          .update(workflowSteps)
+          .set({
+            status: 'pending',
+            stage: 'idle',
+            errorCode: null,
+            errorMessage: null,
+            finishedAt: null,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(workflowSteps.runId, runId),
+              inArray(workflowSteps.status, ['pending', 'running', 'failed']),
+            ),
+          );
+
+        await tx
+          .update(workflowRuns)
+          .set({
+            blueprintApproved: true,
+            approvedAt: now,
+            status: 'queued',
+            pauseRequested: false,
+            cancelRequested: false,
+            pauseReason: null,
+            errorCode: null,
+            errorMessage: null,
+            finishedAt: null,
+            failedSteps: 0,
+            updatedAt: now,
+            ...maxCostUsdPatch,
+          })
+          .where(eq(workflowRuns.id, runId));
+      });
+
       return loadDetail(runId);
     },
 

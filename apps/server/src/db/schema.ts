@@ -1,4 +1,9 @@
-import type { ReferenceBlueprintData, ReferenceBookMetrics } from '@fanxiaoshuo/shared';
+import type {
+  ChapterBlueprint,
+  ReferenceBlueprintData,
+  ReferenceBookMetrics,
+  WorkflowDeslopReport,
+} from '@fanxiaoshuo/shared';
 import {
   boolean,
   customType,
@@ -355,10 +360,16 @@ export const workflowRuns = pgTable(
       .references(() => books.id, { onDelete: 'cascade' }),
     // outline_only | write_chapters | full_pipeline
     mode: text('mode').notNull(),
-    // queued | running | paused | completed | failed | cancelled
+    // standard | deconstruct_imitate | blueprint_hitl | viral_deslop（旧批次默认 standard）
+    template: text('template').notNull().default('standard'),
+    // queued | running | paused | awaiting_approval | completed | failed | cancelled
     status: text('status').notNull().default('queued'),
     // 创建时冻结的配置快照（仅 WorkflowRunConfig 字段）
     configJson: jsonb('config_json').notNull(),
+    // `blueprint_hitl` Phase A 产出全批蓝图后置 true，人工批准后放行 Phase B 成文
+    blueprintApproved: boolean('blueprint_approved').notNull().default(false),
+    // 蓝图批准时间（未批准为 null）
+    approvedAt: timestamp('approved_at', { withTimezone: true, mode: 'date' }),
     totalSteps: integer('total_steps').notNull().default(0),
     completedSteps: integer('completed_steps').notNull().default(0),
     failedSteps: integer('failed_steps').notNull().default(0),
@@ -401,13 +412,18 @@ export const workflowSteps = pgTable(
     chapterTitleSnapshot: text('chapter_title_snapshot').notNull(),
     // pending | running | completed | failed | skipped
     status: text('status').notNull().default('pending'),
-    // idle | planning | writing | reviewing | reworking | summarizing | done
+    // idle | planning | blueprint_ready | writing | segmenting | refining | reviewing
+    // | reworking | deslopping | summarizing | done
     stage: text('stage').notNull().default('idle'),
     reworkCount: integer('rework_count').notNull().default(0),
     criticScore: integer('critic_score'),
     criticPassed: boolean('critic_passed'),
     criticSummary: text('critic_summary'),
     criticIssuesJson: jsonb('critic_issues_json').$type<string[]>().notNull().default([]),
+    // 本章结构化蓝图（`blueprint_hitl` 人审对象 / `deconstruct_imitate` 分拍骨架）
+    blueprintJson: jsonb('blueprint_json').$type<ChapterBlueprint>(),
+    // 本章去 AI 味前后对比报告（`viral_deslop` / 开启 enableDeslop 时落盘）
+    deslopReportJson: jsonb('deslop_report_json').$type<WorkflowDeslopReport>(),
     outputWordCount: integer('output_word_count').notNull().default(0),
     inputTokens: integer('input_tokens').notNull().default(0),
     outputTokens: integer('output_tokens').notNull().default(0),

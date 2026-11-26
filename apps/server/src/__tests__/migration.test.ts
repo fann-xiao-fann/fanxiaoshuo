@@ -247,4 +247,29 @@ describe('Drizzle 迁移产物', () => {
     expect(sql).toContain('"book_id" uuid PRIMARY KEY NOT NULL');
     expect(sql).toContain('"blueprint_id" uuid NOT NULL');
   });
+
+  it('SQL 覆盖 Change 7 workflow_runs / workflow_steps 5 个增量列与默认值', () => {
+    const sql = readSql();
+
+    // workflow_runs：模板枚举默认 standard、蓝图人审门禁标记与非空默认值
+    expect(sql).toContain(
+      'ALTER TABLE "workflow_runs" ADD COLUMN "template" text DEFAULT \'standard\' NOT NULL',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "workflow_runs" ADD COLUMN "blueprint_approved" boolean DEFAULT false NOT NULL',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "workflow_runs" ADD COLUMN "approved_at" timestamp with time zone',
+    );
+
+    // workflow_steps：结构化蓝图与去 AI 味报告均为可空 jsonb（旧批次零破坏）
+    expect(sql).toContain('ALTER TABLE "workflow_steps" ADD COLUMN "blueprint_json" jsonb');
+    expect(sql).toContain(
+      'ALTER TABLE "workflow_steps" ADD COLUMN "deslop_report_json" jsonb',
+    );
+
+    // 增量迁移不得重建表 / 不得新增核心表（全库保持 18 张核心表）
+    expect(sql).not.toContain('DROP TABLE "workflow_runs"');
+    expect(sql).not.toContain('DROP TABLE "workflow_steps"');
+  });
 });

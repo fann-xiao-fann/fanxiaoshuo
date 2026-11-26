@@ -23,6 +23,11 @@ import type {
   WorkflowRunStatus,
   WorkflowStepStage,
   WorkflowStepStatus,
+  WorkflowTemplate,
+} from '@fanxiaoshuo/shared';
+import type {
+  ChapterBlueprint,
+  WorkflowDeslopReport,
 } from '@fanxiaoshuo/shared';
 import type { AgentRoleBindingInputPayload, CreateProviderInput } from '@fanxiaoshuo/shared';
 import type { UsageLogRecordInput } from '@fanxiaoshuo/agents';
@@ -617,7 +622,13 @@ export interface WorkflowRunRecord {
   readonly bookTitle: string;
   readonly mode: WorkflowMode;
   readonly status: WorkflowRunStatus;
+  /** 工作流模板（旧批次 / 未传时归一为 `standard`） */
+  readonly template: WorkflowTemplate;
   readonly config: WorkflowRunConfig;
+  /** 蓝图是否已由人工批准放行（`blueprint_hitl` Phase B 门禁） */
+  readonly blueprintApproved: boolean;
+  /** 蓝图批准时间（未批准为 `null`） */
+  readonly approvedAt: Date | null;
   readonly totalSteps: number;
   readonly completedSteps: number;
   readonly failedSteps: number;
@@ -651,6 +662,10 @@ export interface WorkflowStepRecord {
   readonly criticPassed: boolean | null;
   readonly criticSummary: string | null;
   readonly criticIssues: string[];
+  /** 本章结构化蓝图（未规划 / 旧批次为 `null`） */
+  readonly blueprint: ChapterBlueprint | null;
+  /** 本章去 AI 味前后对比报告（未执行 / 旧批次为 `null`） */
+  readonly deslopReport: WorkflowDeslopReport | null;
   readonly outputWordCount: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
@@ -679,6 +694,8 @@ export interface CreateWorkflowStepRecordInput {
 export interface CreateWorkflowRunRecordInput {
   readonly bookId: string;
   readonly mode: WorkflowMode;
+  /** 工作流模板（持久化到 `workflow_runs.template`） */
+  readonly template: WorkflowTemplate;
   readonly config: WorkflowRunConfig;
   readonly maxCostUsd: number | null;
   readonly steps: readonly CreateWorkflowStepRecordInput[];
@@ -688,6 +705,7 @@ export interface CreateWorkflowRunRecordInput {
 export interface WorkflowRunListFilter {
   readonly bookId?: string | undefined;
   readonly status?: WorkflowRunStatus | undefined;
+  readonly template?: WorkflowTemplate | undefined;
   readonly page: number;
   readonly pageSize: number;
 }
@@ -702,6 +720,14 @@ export interface WorkflowRunPage {
 export interface ResumeWorkflowRunRecordInput {
   /** `undefined` 保持原值；`null` 解除预算上限 */
   readonly maxCostUsd?: number | null | undefined;
+}
+
+/** 蓝图批准放行入参（可选上调预算上限 + 批准时间）。 */
+export interface ApproveWorkflowRunRecordInput {
+  /** `undefined` 保持原值；`null` 解除预算上限 */
+  readonly maxCostUsd?: number | null | undefined;
+  /** 批准时间（由路由层时钟注入，便于测试可控） */
+  readonly approvedAt: Date;
 }
 
 /**
@@ -737,6 +763,24 @@ export interface WorkflowRunRepository {
   cancel(runId: string): Promise<WorkflowRunDetailRecord | null>;
   /** 重试单个失败步骤：仅重置该步骤并递减 `failedSteps`，批次重新入队。 */
   retryStep(runId: string, stepId: string): Promise<WorkflowRunDetailRecord | null>;
+  /**
+   * 在线保存单章结构化蓝图（仅 `awaiting_approval` / `paused` 由路由层把关）。
+   * 步骤不属于该批次时返回 `null`。
+   */
+  updateStepBlueprint(
+    runId: string,
+    stepId: string,
+    blueprint: ChapterBlueprint,
+  ): Promise<WorkflowStepRecord | null>;
+  /**
+   * 蓝图批准放行（`blueprint_hitl` Phase B）：单事务置 `blueprintApproved` / `approvedAt`、
+   * `status = 'queued'`、清空暂停 / 取消 / 错误标记、可选上调预算上限，
+   * 并把未完成步骤复位为 `status = 'pending', stage = 'idle'`（**保留全部 `blueprint_json`**）。
+   */
+  approveRun(
+    runId: string,
+    input: ApproveWorkflowRunRecordInput,
+  ): Promise<WorkflowRunDetailRecord | null>;
   /** 删除批次（级联清理步骤）；不存在返回 false。 */
   delete(runId: string): Promise<boolean>;
 }

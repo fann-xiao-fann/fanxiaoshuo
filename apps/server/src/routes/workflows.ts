@@ -2,24 +2,32 @@ import {
   API_ERROR_CODES,
   REDIS_CHANNELS,
   WORKFLOW_SSE_EVENT_NAMES,
+  WORKFLOW_TEMPLATE_DEFINITIONS,
+  approveWorkflowRunSchema,
   createWorkflowRunSchema,
   isWorkflowTerminalStatus,
   resumeWorkflowRunSchema,
+  updateWorkflowStepBlueprintSchema,
   workflowRunConfigSchema,
   workflowRunDetailDtoSchema,
   workflowRunListQuerySchema,
   workflowRunListResponseSchema,
+  workflowStepDtoSchema,
+  workflowTemplatesResponseSchema,
   type AgentRole,
   type CreateWorkflowRunInput,
+  type ReferencePlatform,
   type WorkflowEvent,
   type WorkflowEventType,
   type WorkflowRunDetailDto,
+  type WorkflowTemplate,
 } from '@fanxiaoshuo/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError } from '../errors.js';
 import {
   toWorkflowRunDetailDto,
   toWorkflowRunSummaryDto,
+  toWorkflowStepDto,
 } from '../mapping/dto.js';
 import type { Unsubscribe, WorkflowEventBus } from '../queue/types.js';
 import type { WorkflowRunDetailRecord, WorkflowRunRecord } from '../repositories/types.js';
@@ -78,6 +86,112 @@ export function requiredWorkflowRoles(
     case 'full_pipeline':
       return ['showrunner', 'writer', ...optional];
   }
+}
+
+/** 成文阶段必需角色（`blueprint_hitl` Phase B 不重跑 `showrunner`）。 */
+export function requiredDraftingRoles(config: {
+  readonly enableCritic: boolean;
+  readonly enableSummary: boolean;
+}): AgentRole[] {
+  return [
+    'writer',
+    ...(config.enableCritic ? (['critic'] as const) : []),
+    ...(config.enableSummary ? (['lorekeeper'] as const) : []),
+  ];
+}
+
+/**
+ * 依模板推导必需角色：
+ * - `blueprint_hitl` 两阶段必定先用 `showrunner` 产蓝图、再用 `writer` 成文；
+ * - 其余模板沿用运行模式推导（如 `outline_only` 仅需 `showrunner`）。
+ */
+export function requiredWorkflowRolesForTemplate(
+  template: WorkflowTemplate,
+  mode: CreateWorkflowRunInput['mode'],
+  config: { readonly enableCritic: boolean; readonly enableSummary: boolean },
+): AgentRole[] {
+  if (template === 'blueprint_hitl') {
+    return ['showrunner', ...requiredDraftingRoles(config)];
+  }
+  return requiredWorkflowRoles(mode, config);
+}
+
+/**
+ * 读取请求体中**显式**传入的 `enableDeslop`。
+ * `createWorkflowRunSchema` 会为未传字段补默认值（`false`），
+ * 因此无法从解析结果区分「未传」与「显式 false」，需回看原始 body。
+ */
+function readExplicitEnableDeslop(body: unknown): boolean | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return undefined;
+  }
+  const value = (body as Record<string, unknown>)['enableDeslop'];
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+/** 模板专属选项归一结果（全部在写库前确定）。 */
+interface ResolvedTemplateOptions {
+  readonly template: WorkflowTemplate;
+  /** 实际使用的蓝图 ID（`deconstruct_imitate` 回退书籍绑定后回写快照） */
+  readonly referenceBlueprintId: string | null;
+  readonly platformFlavor: ReferencePlatform | null;
+  readonly enableDeslop: boolean;
+}
+
+/**
+ * 模板参数归一与前置校验（**全部在建章与写库之前执行**）：
+ * - 显式传入的 `referenceBlueprintId` 必须存在（否则 404）；
+ * - `deconstruct_imitate` 缺少蓝图且书籍未绑定时直接 409 `REFERENCE_BLUEPRINT_REQUIRED`，
+ *   命中书籍绑定时把解析结果写入配置快照供 Worker 稳定读取；
+ * - `viral_deslop` 默认开启去 AI 味精修，平台风味默认取蓝图风味，否则番茄。
+ */
+async function resolveTemplateOptions(
+  deps: ServerDependencies,
+  input: CreateWorkflowRunInput,
+  explicitEnableDeslop: boolean | undefined,
+): Promise<ResolvedTemplateOptions> {
+  const template = input.template ?? 'standard';
+  let referenceBlueprintId = input.referenceBlueprintId;
+
+  if (referenceBlueprintId !== null) {
+    const blueprint = await deps.referenceLibrary.findBlueprintById(referenceBlueprintId);
+    if (!blueprint) {
+      throw new ApiError(
+        API_ERROR_CODES.REFERENCE_BLUEPRINT_NOT_FOUND,
+        '指定的参考拆书蓝图不存在或已被删除。',
+      );
+    }
+  }
+
+  const needsBinding =
+    template === 'deconstruct_imitate' ||
+    (template === 'viral_deslop' && input.platformFlavor === null);
+  const bound = needsBinding
+    ? await deps.referenceLibrary.findBoundBlueprintByBookId(input.bookId)
+    : null;
+
+  if (template === 'deconstruct_imitate') {
+    referenceBlueprintId = referenceBlueprintId ?? bound?.id ?? null;
+    if (referenceBlueprintId === null) {
+      throw new ApiError(
+        API_ERROR_CODES.REFERENCE_BLUEPRINT_REQUIRED,
+        '拆书仿写分段流必须先选择参考拆书蓝图，或在书库中为该作品绑定蓝图。',
+      );
+    }
+  }
+
+  const platformFlavor =
+    template === 'viral_deslop' && input.platformFlavor === null
+      ? (bound?.platformFlavor ?? 'fanqie')
+      : input.platformFlavor;
+
+  // `viral_deslop` 默认开启去味；仅当请求体显式传 `enableDeslop: false` 时才关闭。
+  const enableDeslop =
+    template === 'viral_deslop'
+      ? explicitEnableDeslop !== false
+      : (explicitEnableDeslop ?? input.enableDeslop);
+
+  return { template, referenceBlueprintId, platformFlavor, enableDeslop };
 }
 
 /**
@@ -236,12 +350,20 @@ function toDetailDto(detail: WorkflowRunDetailRecord): WorkflowRunDetailDto {
 export function registerWorkflowRoutes(app: FastifyInstance, deps: ServerDependencies): void {
   const base = '/api/v1/workflows';
 
+  /* ---------------------------- 模板目录 ---------------------------- */
+  app.get(`${base}/templates`, async () => {
+    return workflowTemplatesResponseSchema.parse({
+      templates: WORKFLOW_TEMPLATE_DEFINITIONS,
+    });
+  });
+
   /* ------------------------------ 批次列表 ------------------------------ */
   app.get(`${base}/runs`, async (request) => {
     const query = parseOrThrow(workflowRunListQuerySchema, request.query ?? {});
     const page = await deps.workflowRuns.list({
       ...(query.bookId === undefined ? {} : { bookId: query.bookId }),
       ...(query.status === undefined ? {} : { status: query.status }),
+      ...(query.template === undefined ? {} : { template: query.template }),
       page: query.page,
       pageSize: query.pageSize,
     });
@@ -256,24 +378,22 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: ServerDepende
 
   /* ------------------------------ 创建批次 ------------------------------ */
   app.post(`${base}/runs`, async (request, reply) => {
-    const input = parseOrThrow(createWorkflowRunSchema, request.body ?? {});
+    const rawBody: unknown = request.body ?? {};
+    const input = parseOrThrow(createWorkflowRunSchema, rawBody);
 
     // 1. 书籍必须存在且活跃（回收站中的书不允许新建批量任务）。
     await requireActiveBookAggregate(deps, input.bookId);
 
-    // 2. 必需角色模型前置校验：先校验再建章入库，绝不残留孤立记录。
-    await requireRoleModels(
+    // 2. 模板参数归一与前置校验：蓝图存在性 / 缺失拦截 / 默认去味与平台风味，
+    //    全部发生在建章与写库之前，绝不残留孤立章节或批次。
+    const templateOptions = await resolveTemplateOptions(
       deps,
-      requiredWorkflowRoles(input.mode, {
-        enableCritic: input.enableCritic,
-        enableSummary: input.enableSummary,
-      }),
+      input,
+      readExplicitEnableDeslop(rawBody),
     );
 
-    // 3. 解析 / 创建目标章节（保持请求顺序）。
-    const targets = await resolveTargetChapters(deps, input);
-
-    // 4. 配置快照：仅保留 `workflowRunConfigSchema` 允许的字段（strictObject）。
+    // 3. 配置快照：仅保留 `workflowRunConfigSchema` 允许的字段（strictObject）。
+    //    `referenceBlueprintId` 回写解析结果，Worker 可直接按 ID 加载，无需重复猜绑定。
     const config = workflowRunConfigSchema.parse({
       enableCritic: input.enableCritic,
       minPassScore: input.minPassScore,
@@ -282,12 +402,30 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: ServerDepende
       ...(input.targetWords === undefined ? {} : { targetWords: input.targetWords }),
       maxContextTokens: input.maxContextTokens,
       instruction: input.instruction,
+      template: templateOptions.template,
+      referenceBlueprintId: templateOptions.referenceBlueprintId,
+      platformFlavor: templateOptions.platformFlavor,
+      enableDeslop: templateOptions.enableDeslop,
+      segmentCount: input.segmentCount,
     });
 
-    // 5. 单事务落盘批次 + 有序步骤。
+    // 4. 必需角色模型前置校验（按模板推导，`blueprint_hitl` 必定需要 showrunner + writer）。
+    await requireRoleModels(
+      deps,
+      requiredWorkflowRolesForTemplate(templateOptions.template, input.mode, {
+        enableCritic: config.enableCritic,
+        enableSummary: config.enableSummary,
+      }),
+    );
+
+    // 5. 解析 / 创建目标章节（保持请求顺序）。
+    const targets = await resolveTargetChapters(deps, input);
+
+    // 6. 单事务落盘批次 + 有序步骤。
     const detail = await deps.workflowRuns.createWithSteps({
       bookId: input.bookId,
       mode: input.mode,
+      template: templateOptions.template,
       config,
       maxCostUsd: input.maxCostUsd,
       steps: targets.map((target) => ({
@@ -296,11 +434,93 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: ServerDepende
       })),
     });
 
-    // 6. 入队 + 尽力广播（广播失败只记录 warn，不影响 201）。
+    // 7. 入队 + 尽力广播（广播失败只记录 warn，不影响 201）。
     await enqueueRun(deps, detail.id);
     await publishRunEvent(deps, request, detail, 'workflow.queued');
 
     return reply.status(201).send(toDetailDto(detail));
+  });
+
+  /* --------------------- 在线保存单章蓝图（HITL） --------------------- */
+  app.patch(`${base}/runs/:runId/steps/:stepId/blueprint`, async (request) => {
+    const runId = parseIdParam(request.params, 'runId');
+    const stepId = parseIdParam(request.params, 'stepId');
+    const current = await requireRunDetail(deps, runId);
+
+    const step = current.steps.find((item) => item.id === stepId);
+    if (!step) {
+      throw new ApiError(
+        API_ERROR_CODES.WORKFLOW_STEP_NOT_FOUND,
+        '目标步骤不存在或不属于该批量任务。',
+      );
+    }
+
+    const input = parseOrThrow(updateWorkflowStepBlueprintSchema, request.body ?? {});
+
+    if (current.status !== 'awaiting_approval' && current.status !== 'paused') {
+      throw new ApiError(
+        API_ERROR_CODES.WORKFLOW_INVALID_STATE,
+        `批次当前状态为「${current.status}」，仅待人工审核 / 已暂停批次可编辑章节蓝图。`,
+      );
+    }
+
+    const updated = await deps.workflowRuns.updateStepBlueprint(runId, stepId, input.blueprint);
+    if (!updated) {
+      throw new ApiError(
+        API_ERROR_CODES.WORKFLOW_INVALID_STATE,
+        '步骤状态已变化，请刷新后重试。',
+      );
+    }
+
+    return workflowStepDtoSchema.parse(toWorkflowStepDto(updated));
+  });
+
+  /* ------------------- 批准蓝图并放行成文（HITL） ------------------- */
+  app.post(`${base}/runs/:runId/approve`, async (request) => {
+    const runId = parseIdParam(request.params, 'runId');
+    const input = parseOrThrow(approveWorkflowRunSchema, request.body ?? {});
+    const current = await requireRunDetail(deps, runId);
+
+    if (current.status !== 'awaiting_approval') {
+      throw new ApiError(
+        API_ERROR_CODES.WORKFLOW_INVALID_STATE,
+        `批次当前状态为「${current.status}」，仅待人工审核蓝图的批次可批准放行。`,
+      );
+    }
+
+    // 预算校验：批准前必须确认剩余额度，否则 Worker 会立刻再次熔断。
+    const nextMaxCostUsd =
+      input.maxCostUsd === undefined ? current.maxCostUsd : input.maxCostUsd;
+    if (nextMaxCostUsd !== null && current.spentCostUsd >= nextMaxCostUsd) {
+      throw new ApiError(
+        API_ERROR_CODES.BUDGET_EXCEEDED,
+        `批次已消耗 $${current.spentCostUsd.toFixed(6)}，已达或超过预算上限 $${nextMaxCostUsd.toFixed(6)}，请先上调预算上限后再放行成文。`,
+      );
+    }
+
+    // Phase B 仅执行成文 / 审稿 / 摘要，不再重跑 `showrunner`。
+    await requireRoleModels(
+      deps,
+      requiredDraftingRoles({
+        enableCritic: current.config.enableCritic,
+        enableSummary: current.config.enableSummary,
+      }),
+    );
+
+    const detail = await deps.workflowRuns.approveRun(runId, {
+      approvedAt: new Date(),
+      ...(input.maxCostUsd === undefined ? {} : { maxCostUsd: input.maxCostUsd }),
+    });
+    if (!detail) {
+      throw new ApiError(API_ERROR_CODES.WORKFLOW_RUN_NOT_FOUND, '批量任务不存在或已被删除。');
+    }
+
+    // 重新入队：队列实现不固定 `jobId`，每次自动生成新 ID，
+    // 避免与 Phase A 已完成任务在保留窗口内重名而被 BullMQ 静默丢弃。
+    await enqueueRun(deps, runId);
+    await publishRunEvent(deps, request, detail, 'workflow.queued');
+
+    return toDetailDto(detail);
   });
 
   /* ------------------------------ 批次详情 ------------------------------ */

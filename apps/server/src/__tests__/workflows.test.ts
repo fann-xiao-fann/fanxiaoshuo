@@ -2,9 +2,14 @@ import {
   WORKFLOW_SSE_EVENT_NAMES,
   workflowEventSchema,
   type ApiError,
+  type ChapterBlueprint,
+  type ReferenceBlueprintData,
+  type ReferencePlatform,
   type WorkflowEvent,
   type WorkflowRunDetailDto,
   type WorkflowRunListResponse,
+  type WorkflowStepDto,
+  type WorkflowTemplatesResponse,
 } from '@fanxiaoshuo/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestServer, type TestServerContext } from './helpers/in-memory.js';
@@ -138,11 +143,16 @@ describe('/api/v1/workflows/runs 创建与查询', () => {
     // strictObject：config 不得混入 bookId / mode / chapterIds 等非配置字段
     expect(Object.keys(body.config).sort()).toEqual([
       'enableCritic',
+      'enableDeslop',
       'enableSummary',
       'instruction',
       'maxContextTokens',
       'maxReworkRounds',
       'minPassScore',
+      'platformFlavor',
+      'referenceBlueprintId',
+      'segmentCount',
+      'template',
     ]);
 
     expect(body.steps).toHaveLength(2);
@@ -740,6 +750,534 @@ describe('/api/v1/workflows/runs 生命周期控制', () => {
     expect(response.statusCode).toBe(503);
     expect(response.json<ApiError>().code).toBe('QUEUE_UNAVAILABLE');
     expect(context.store.state.workflowRuns.size).toBe(1);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*            Change 7：模板目录、蓝图人审与去味参数归一（任务 4.2）            */
+/* -------------------------------------------------------------------------- */
+
+/** 合法的拆书蓝图数据（满足 `referenceBlueprintDataSchema`）。 */
+const REFERENCE_BLUEPRINT_DATA: ReferenceBlueprintData = {
+  goldenThreeChapters: {
+    openingHook: '开篇以当众废柴判定制造身份落差。',
+    chapter1Goal: '交代主角被低估的处境并抛出退婚悬念。',
+    chapter2Goal: '加压：对手当众羞辱，主角首次露出底牌。',
+    chapter3Goal: '完成第一次反打闭环并埋下更高层敌人。',
+    pacingCurve: '压抑 → 加压 → 爆发 → 更大悬念。',
+  },
+  styleDna: {
+    pov: '第三人称限知视角',
+    sentenceRhythm: '短句为主，动作与对话交替推进',
+    dialogueRatio: '对话约 40%',
+    emotionalTone: '前两章压抑，第三章转向爆发式爽感',
+    signatureTechniques: ['章末悬念', '对比反打'],
+    forbiddenCliches: ['命运的安排'],
+  },
+  conflictPattern: {
+    coreLoop: '轻视 → 压制 → 反打 → 升级',
+    hookDensity: '每章 2–3 个钩子',
+    payoffStyle: '每两章兑现一次小爽点',
+    cliffhangerFormula: '危机逼近 + 身份底牌悬念',
+  },
+  characterArchetypes: [
+    {
+      roleType: '被低估的少年',
+      traits: '冷静克制，擅长隐藏真实实力',
+      dynamicWithProtagonist: '镜像对手，推动主角不断升级',
+    },
+  ],
+  promptDirective: '采用短句节奏，章末留钩子，禁止照搬原著人名与具体桥段。',
+};
+
+/** 直接落一条拆书蓝图（绕过 Mock 模型拆书链路）。 */
+async function seedReferenceBlueprint(
+  context: TestServerContext,
+  options: { platformFlavor?: ReferencePlatform } = {},
+): Promise<string> {
+  const blueprint = await context.store.referenceLibrary.createBlueprint({
+    referenceBookId: null,
+    title: '剑起长安 · 拆书蓝图',
+    platformFlavor: options.platformFlavor ?? 'fanqie',
+    genre: '玄幻',
+    summary: '快节奏复仇爽文：三章内完成轻视、压制、反打与升级闭环。',
+    blueprint: REFERENCE_BLUEPRINT_DATA,
+    analyzedChapters: 3,
+    modelRef: 'mock-provider/mock-model',
+    inputTokens: 1200,
+    outputTokens: 600,
+    estimatedCostUsd: 0.12,
+  });
+  return blueprint.id;
+}
+
+/** 构造合法的结构化章节蓝图（可覆盖部分字段）。 */
+function makeChapterBlueprint(overrides: Partial<ChapterBlueprint> = {}): ChapterBlueprint {
+  return {
+    chapterGoal: '本章完成第一次反打并抛出更大悬念',
+    sceneBeats: ['开场当众判定废柴', '家族长老施压', '主角第一次动用神秘剑意'],
+    coreConflict: '主角与家族长老的资源分配冲突',
+    turningPoint: '主角亮出隐藏已久的剑意',
+    foreshadowingHooks: ['神秘剑碑上的裂痕'],
+    characterStates: ['主角：隐忍但已起杀心'],
+    endingHook: '更高层的敌人注意到剑意波动',
+    ...overrides,
+  };
+}
+
+describe('/api/v1/workflows 模板目录与 HITL 审核', () => {
+  let context: TestServerContext | null = null;
+
+  afterEach(async () => {
+    await context?.app.close();
+    context = null;
+  });
+
+  /** 创建一个可执行的批次（默认 standard 模板，2 个已有章节）。 */
+  async function postRun(
+    serverContext: TestServerContext,
+    payload: Record<string, unknown>,
+  ) {
+    return serverContext.app.inject({
+      method: 'POST',
+      url: '/api/v1/workflows/runs',
+      payload,
+    });
+  }
+
+  /** 建书 + 2 章，返回可复用的创建载荷片段。 */
+  async function seedBookChapters(
+    serverContext: TestServerContext,
+    title: string,
+  ): Promise<{ bookId: string; chapterIds: string[] }> {
+    const book = await createBook(serverContext.app, { title });
+    const first = await createChapter(serverContext.app, book.id, { title: '第一章' });
+    const second = await createChapter(serverContext.app, book.id, { title: '第二章' });
+    return { bookId: book.id, chapterIds: [first.id, second.id] };
+  }
+
+  /* ------------------------------ 模板目录 ------------------------------ */
+  it('GET /workflows/templates 返回 4 套模板声明式元数据', async () => {
+    context = await createTestServer();
+    const response = await context.app.inject({
+      method: 'GET',
+      url: '/api/v1/workflows/templates',
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<WorkflowTemplatesResponse>();
+    expect(body.templates.map((template) => template.id)).toEqual([
+      'standard',
+      'deconstruct_imitate',
+      'blueprint_hitl',
+      'viral_deslop',
+    ]);
+    expect(body.templates[0]).toMatchObject({
+      requiresBlueprint: false,
+      supportsApprovalGate: false,
+      enablesDeslopByDefault: false,
+    });
+    expect(body.templates[1]?.requiresBlueprint).toBe(true);
+    expect(body.templates[2]?.supportsApprovalGate).toBe(true);
+    expect(body.templates[3]?.enablesDeslopByDefault).toBe(true);
+  });
+
+  /* --------------------- deconstruct_imitate 蓝图校验 --------------------- */
+  it('deconstruct_imitate 无蓝图时 409 REFERENCE_BLUEPRINT_REQUIRED 且不残留章节 / 批次', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const book = await createBook(context.app, { title: '拆书缺蓝图' });
+
+    const response = await postRun(context, {
+      bookId: book.id,
+      mode: 'full_pipeline',
+      template: 'deconstruct_imitate',
+      autoCreateChapters: { count: 2 },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json<ApiError>().code).toBe('REFERENCE_BLUEPRINT_REQUIRED');
+    // 前置校验发生在建章与写库之前：零孤立章节、零孤立批次、零入队
+    expect(context.store.state.chapters.size).toBe(0);
+    expect(context.store.state.workflowRuns.size).toBe(0);
+    expect(context.workflowQueue.enqueued).toHaveLength(0);
+  });
+
+  it('deconstruct_imitate 自动继承书籍绑定蓝图并写入配置快照', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '拆书继承');
+    const blueprintId = await seedReferenceBlueprint(context, { platformFlavor: 'qidian' });
+    await context.store.referenceLibrary.upsertBinding(bookId, blueprintId);
+
+    const response = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'deconstruct_imitate',
+      chapterIds,
+      segmentCount: 4,
+    });
+
+    expect(response.statusCode).toBe(201);
+    const body = response.json<WorkflowRunDetailDto>();
+    expect(body.template).toBe('deconstruct_imitate');
+    expect(body.blueprintApproved).toBe(false);
+    expect(body.approvedAt).toBeNull();
+    expect(body.config.referenceBlueprintId).toBe(blueprintId);
+    expect(body.config.segmentCount).toBe(4);
+    expect(body.config.enableDeslop).toBe(false);
+  });
+
+  it('deconstruct_imitate 显式蓝图不存在时 404 REFERENCE_BLUEPRINT_NOT_FOUND', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '拆书显式蓝图');
+
+    const missing = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'deconstruct_imitate',
+      chapterIds,
+      referenceBlueprintId: UNKNOWN_ID,
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json<ApiError>().code).toBe('REFERENCE_BLUEPRINT_NOT_FOUND');
+
+    const blueprintId = await seedReferenceBlueprint(context);
+    const ok = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'deconstruct_imitate',
+      chapterIds,
+      referenceBlueprintId: blueprintId,
+    });
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json<WorkflowRunDetailDto>().config.referenceBlueprintId).toBe(blueprintId);
+  });
+
+  /* --------------------------- viral_deslop 归一 --------------------------- */
+  it('viral_deslop 默认开启去 AI 味精修，平台风味回退绑定蓝图或番茄', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+
+    const plain = await seedBookChapters(context, '去味默认');
+    const defaulted = await postRun(context, {
+      bookId: plain.bookId,
+      mode: 'full_pipeline',
+      template: 'viral_deslop',
+      chapterIds: plain.chapterIds,
+    });
+    expect(defaulted.statusCode).toBe(201);
+    const defaultBody = defaulted.json<WorkflowRunDetailDto>();
+    expect(defaultBody.template).toBe('viral_deslop');
+    expect(defaultBody.config.enableDeslop).toBe(true);
+    expect(defaultBody.config.platformFlavor).toBe('fanqie');
+
+    const disabled = await seedBookChapters(context, '去味关闭');
+    const disabledResponse = await postRun(context, {
+      bookId: disabled.bookId,
+      mode: 'full_pipeline',
+      template: 'viral_deslop',
+      chapterIds: disabled.chapterIds,
+      enableDeslop: false,
+    });
+    expect(disabledResponse.statusCode).toBe(201);
+    expect(disabledResponse.json<WorkflowRunDetailDto>().config.enableDeslop).toBe(false);
+
+    const boundBook = await seedBookChapters(context, '去味绑定');
+    const blueprintId = await seedReferenceBlueprint(context, { platformFlavor: 'jjwxc' });
+    await context.store.referenceLibrary.upsertBinding(boundBook.bookId, blueprintId);
+    const bound = await postRun(context, {
+      bookId: boundBook.bookId,
+      mode: 'full_pipeline',
+      template: 'viral_deslop',
+      chapterIds: boundBook.chapterIds,
+    });
+    expect(bound.statusCode).toBe(201);
+    expect(bound.json<WorkflowRunDetailDto>().config.platformFlavor).toBe('jjwxc');
+  });
+
+  /* ------------------------- 在线保存章节蓝图 ------------------------- */
+  it('awaiting_approval 可保存章节蓝图，非审核态返回 409', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '蓝图编辑');
+    const created = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'blueprint_hitl',
+      chapterIds,
+    });
+    expect(created.statusCode).toBe(201);
+    const run = created.json<WorkflowRunDetailDto>();
+    const firstStepId = run.steps[0]!.id;
+
+    patchRun(context, run.id, { status: 'awaiting_approval' });
+    patchStep(context, run.id, firstStepId, {
+      stage: 'blueprint_ready',
+      blueprint: makeChapterBlueprint(),
+    });
+
+    const edited = makeChapterBlueprint({
+      turningPoint: '主角当众撕毁退婚书',
+      endingHook: '长老背后浮现更高层的势力徽记',
+    });
+    const response = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/workflows/runs/${run.id}/steps/${firstStepId}/blueprint`,
+      payload: { blueprint: edited },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<WorkflowStepDto>();
+    expect(body.id).toBe(firstStepId);
+    expect(body.blueprint).toEqual(edited);
+
+    const stored = readRun(context, run.id).steps.find((step) => step.id === firstStepId);
+    expect(stored?.blueprint?.turningPoint).toBe('主角当众撕毁退婚书');
+
+    // 非待审核 / 已暂停态：409
+    patchRun(context, run.id, { status: 'running' });
+    const rejected = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/workflows/runs/${run.id}/steps/${firstStepId}/blueprint`,
+      payload: { blueprint: edited },
+    });
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.json<ApiError>().code).toBe('WORKFLOW_INVALID_STATE');
+  });
+
+  it('保存蓝图：批次 / 步骤不存在分别返回 404', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '蓝图 404');
+    const created = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'blueprint_hitl',
+      chapterIds,
+    });
+    const run = created.json<WorkflowRunDetailDto>();
+    patchRun(context, run.id, { status: 'awaiting_approval' });
+
+    const missingStep = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/workflows/runs/${run.id}/steps/${UNKNOWN_ID}/blueprint`,
+      payload: { blueprint: makeChapterBlueprint() },
+    });
+    expect(missingStep.statusCode).toBe(404);
+    expect(missingStep.json<ApiError>().code).toBe('WORKFLOW_STEP_NOT_FOUND');
+
+    const missingRun = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/workflows/runs/${UNKNOWN_ID}/steps/${run.steps[0]!.id}/blueprint`,
+      payload: { blueprint: makeChapterBlueprint() },
+    });
+    expect(missingRun.statusCode).toBe(404);
+    expect(missingRun.json<ApiError>().code).toBe('WORKFLOW_RUN_NOT_FOUND');
+  });
+
+  /* --------------------------- 批准蓝图并放行 --------------------------- */
+  it('approve：置 blueprintApproved / approvedAt、保留蓝图并重新入队广播', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '审核放行');
+    const created = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'blueprint_hitl',
+      chapterIds,
+      maxCostUsd: 5,
+    });
+    const run = created.json<WorkflowRunDetailDto>();
+    const approvedBlueprint = makeChapterBlueprint({ chapterGoal: '作者已确认的目标' });
+
+    patchRun(context, run.id, { status: 'awaiting_approval', spentCostUsd: 0.5 });
+    for (const step of run.steps) {
+      patchStep(context, run.id, step.id, {
+        stage: 'blueprint_ready',
+        blueprint: approvedBlueprint,
+      });
+    }
+    const enqueuedBefore = context.workflowQueue.enqueued.length;
+
+    const response = await context.app.inject({
+      method: 'POST',
+      url: `/api/v1/workflows/runs/${run.id}/approve`,
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<WorkflowRunDetailDto>();
+    expect(body.status).toBe('queued');
+    expect(body.blueprintApproved).toBe(true);
+    expect(body.approvedAt).not.toBeNull();
+    expect(body.pauseRequested).toBe(false);
+    expect(body.pauseReason).toBeNull();
+    // 蓝图保留、阶段复位为 idle，供 Worker Phase B 直接按确认蓝图成文
+    expect(body.steps.every((step) => step.status === 'pending')).toBe(true);
+    expect(body.steps.every((step) => step.stage === 'idle')).toBe(true);
+    expect(body.steps.every((step) => step.blueprint?.chapterGoal === '作者已确认的目标')).toBe(
+      true,
+    );
+
+    expect(context.workflowQueue.enqueued).toHaveLength(enqueuedBefore + 1);
+    expect(context.workflowQueue.enqueued.at(-1)).toBe(run.id);
+    expect(context.workflowEventBus.published.at(-1)).toMatchObject({
+      type: 'workflow.queued',
+      runId: run.id,
+      status: 'queued',
+    });
+  });
+
+  it('approve：非待审核态 409，超预算 402，上调预算后放行', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '审核预算');
+    const created = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'blueprint_hitl',
+      chapterIds,
+      maxCostUsd: 2,
+    });
+    const run = created.json<WorkflowRunDetailDto>();
+
+    // 非待审核态
+    patchRun(context, run.id, { status: 'running' });
+    const wrongState = await context.app.inject({
+      method: 'POST',
+      url: `/api/v1/workflows/runs/${run.id}/approve`,
+      payload: {},
+    });
+    expect(wrongState.statusCode).toBe(409);
+    expect(wrongState.json<ApiError>().code).toBe('WORKFLOW_INVALID_STATE');
+
+    // 已耗尽预算
+    patchRun(context, run.id, { status: 'awaiting_approval', spentCostUsd: 2 });
+    const overBudget = await context.app.inject({
+      method: 'POST',
+      url: `/api/v1/workflows/runs/${run.id}/approve`,
+      payload: {},
+    });
+    expect(overBudget.statusCode).toBe(402);
+    expect(overBudget.json<ApiError>().code).toBe('BUDGET_EXCEEDED');
+
+    const raised = await context.app.inject({
+      method: 'POST',
+      url: `/api/v1/workflows/runs/${run.id}/approve`,
+      payload: { maxCostUsd: 4 },
+    });
+    expect(raised.statusCode).toBe(200);
+    const raisedBody = raised.json<WorkflowRunDetailDto>();
+    expect(raisedBody.status).toBe('queued');
+    expect(raisedBody.maxCostUsd).toBe(4);
+    expect(raisedBody.blueprintApproved).toBe(true);
+  });
+
+  it('approve：成文角色被解绑后 409 拒绝放行', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '审核角色缺失');
+    const created = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'blueprint_hitl',
+      chapterIds,
+    });
+    const run = created.json<WorkflowRunDetailDto>();
+    patchRun(context, run.id, { status: 'awaiting_approval' });
+    context.store.state.roles.delete('writer');
+
+    const response = await context.app.inject({
+      method: 'POST',
+      url: `/api/v1/workflows/runs/${run.id}/approve`,
+      payload: {},
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json<ApiError>().code).toBe('AGENT_ROLE_UNBOUND');
+  });
+
+  /* --------------------- 活跃态删除保护与取消放行 --------------------- */
+  it('DELETE 拦截 awaiting_approval 批次返回 409 WORKFLOW_RUN_ACTIVE', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '审核删除保护');
+    const created = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'blueprint_hitl',
+      chapterIds,
+    });
+    const run = created.json<WorkflowRunDetailDto>();
+    patchRun(context, run.id, { status: 'awaiting_approval' });
+
+    const response = await context.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/workflows/runs/${run.id}`,
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json<ApiError>().code).toBe('WORKFLOW_RUN_ACTIVE');
+  });
+
+  it('cancel：awaiting_approval 批次立即收敛 cancelled 且步骤置 skipped', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+    const { bookId, chapterIds } = await seedBookChapters(context, '审核取消');
+    const created = await postRun(context, {
+      bookId,
+      mode: 'full_pipeline',
+      template: 'blueprint_hitl',
+      chapterIds,
+    });
+    const run = created.json<WorkflowRunDetailDto>();
+    patchRun(context, run.id, { status: 'awaiting_approval' });
+
+    const response = await context.app.inject({
+      method: 'POST',
+      url: `/api/v1/workflows/runs/${run.id}/cancel`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<WorkflowRunDetailDto>();
+    expect(body.status).toBe('cancelled');
+    expect(body.steps.every((step) => step.status === 'skipped')).toBe(true);
+    expect(context.workflowEventBus.published.at(-1)).toMatchObject({
+      type: 'workflow.cancelled',
+      runId: run.id,
+    });
+  });
+
+  /* ---------------------------- 模板筛选 ---------------------------- */
+  it('列表支持 ?template= 筛选并透传模板字段', async () => {
+    context = await createTestServer();
+    await bindAllRoles(context);
+
+    const standard = await seedBookChapters(context, '标准流');
+    await postRun(context, {
+      bookId: standard.bookId,
+      mode: 'full_pipeline',
+      chapterIds: standard.chapterIds,
+    });
+
+    const viral = await seedBookChapters(context, '去味流');
+    await postRun(context, {
+      bookId: viral.bookId,
+      mode: 'full_pipeline',
+      template: 'viral_deslop',
+      chapterIds: viral.chapterIds,
+    });
+
+    const filtered = await context.app.inject({
+      method: 'GET',
+      url: '/api/v1/workflows/runs?template=viral_deslop',
+    });
+    expect(filtered.statusCode).toBe(200);
+    const body = filtered.json<WorkflowRunListResponse>();
+    expect(body.total).toBe(1);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]?.template).toBe('viral_deslop');
+    expect(body.items[0]?.bookTitle).toBe('去味流');
   });
 });
 
