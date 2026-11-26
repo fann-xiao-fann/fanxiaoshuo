@@ -1,11 +1,19 @@
 import {
+  approveWorkflowRunSchema,
+  updateWorkflowStepBlueprintSchema,
   workflowRunDetailDtoSchema,
   workflowRunListResponseSchema,
+  workflowStepDtoSchema,
+  workflowTemplatesResponseSchema,
+  type ApproveWorkflowRunInputPayload,
   type CreateWorkflowRunInputPayload,
   type ResumeWorkflowRunInputPayload,
+  type UpdateWorkflowStepBlueprintInputPayload,
   type WorkflowRunDetailDto,
   type WorkflowRunListQueryPayload,
   type WorkflowRunListResponse,
+  type WorkflowStepDto,
+  type WorkflowTemplatesResponse,
 } from '@fanxiaoshuo/shared';
 import { WORKFLOW_EVENTS_URL } from './config';
 import { apiRequest, apiRequestVoid, type QueryValue, type RequestOptions } from './http';
@@ -21,6 +29,10 @@ function runPath(runId: string): string {
   return `/workflows/runs/${encodeURIComponent(runId)}`;
 }
 
+function stepPath(runId: string, stepId: string): string {
+  return `${runPath(runId)}/steps/${encodeURIComponent(stepId)}`;
+}
+
 /**
  * 查询串清洗：`workflowRunListQuerySchema` 使用 `preprocess` 兼容空字符串，
  * 其 `z.input` 退化为 `unknown`，这里统一收敛为 HTTP 层可序列化的值。
@@ -33,6 +45,11 @@ function asQueryValue(value: unknown): QueryValue {
 }
 
 export const workflowsApi = {
+  /** `GET /workflows/templates`：4 套内置工作流模板的声明式元数据目录。 */
+  listTemplates(options: RequestOptions = {}): Promise<WorkflowTemplatesResponse> {
+    return apiRequest('/workflows/templates', workflowTemplatesResponseSchema, options);
+  },
+
   list(
     query: WorkflowRunListQueryPayload = {},
     options: RequestOptions = {},
@@ -42,6 +59,7 @@ export const workflowsApi = {
       query: {
         bookId: asQueryValue(query.bookId),
         status: asQueryValue(query.status),
+        template: asQueryValue(query.template),
         page: asQueryValue(query.page),
         pageSize: asQueryValue(query.pageSize),
       },
@@ -57,6 +75,37 @@ export const workflowsApi = {
 
   getRun(runId: string, options: RequestOptions = {}): Promise<WorkflowRunDetailDto> {
     return apiRequest(runPath(runId), workflowRunDetailDtoSchema, options);
+  },
+
+  /**
+   * `PATCH /workflows/runs/:runId/steps/:stepId/blueprint`：
+   * 仅在 `awaiting_approval` / `paused` 状态下在线编辑章节蓝图。
+   */
+  updateStepBlueprint(
+    runId: string,
+    stepId: string,
+    payload: UpdateWorkflowStepBlueprintInputPayload,
+  ): Promise<WorkflowStepDto> {
+    const body = updateWorkflowStepBlueprintSchema.parse(payload);
+    return apiRequest(`${stepPath(runId, stepId)}/blueprint`, workflowStepDtoSchema, {
+      method: 'PATCH',
+      body,
+    });
+  },
+
+  /**
+   * `POST /workflows/runs/:runId/approve`：
+   * 蓝图审核通过后放行成文，可选上调预算上限。
+   */
+  approveRun(
+    runId: string,
+    payload: ApproveWorkflowRunInputPayload = {},
+  ): Promise<WorkflowRunDetailDto> {
+    const body = approveWorkflowRunSchema.parse(payload);
+    return apiRequest(`${runPath(runId)}/approve`, workflowRunDetailDtoSchema, {
+      method: 'POST',
+      body,
+    });
   },
 
   pauseRun(runId: string): Promise<WorkflowRunDetailDto> {
@@ -78,11 +127,9 @@ export const workflowsApi = {
   },
 
   retryStep(runId: string, stepId: string): Promise<WorkflowRunDetailDto> {
-    return apiRequest(
-      `${runPath(runId)}/steps/${encodeURIComponent(stepId)}/retry`,
-      workflowRunDetailDtoSchema,
-      { method: 'POST' },
-    );
+    return apiRequest(`${stepPath(runId, stepId)}/retry`, workflowRunDetailDtoSchema, {
+      method: 'POST',
+    });
   },
 
   deleteRun(runId: string): Promise<void> {

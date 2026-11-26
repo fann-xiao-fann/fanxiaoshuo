@@ -1,7 +1,9 @@
 import {
   WORKFLOW_SSE_EVENT_NAMES,
+  WORKFLOW_TEMPLATE_DEFINITIONS,
   isWorkflowTerminalStatus,
   workflowEventSchema,
+  type ChapterBlueprint,
   type CreateWorkflowRunInputPayload,
   type ResumeWorkflowRunInputPayload,
   type WorkflowEvent,
@@ -9,6 +11,8 @@ import {
   type WorkflowRunStatus,
   type WorkflowRunSummaryDto,
   type WorkflowStepDto,
+  type WorkflowTemplate,
+  type WorkflowTemplateDefinitionDto,
 } from '@fanxiaoshuo/shared';
 import { defineStore } from 'pinia';
 import { describeError, isApiClientError, type FrontendErrorCode } from '@/api/errors';
@@ -93,8 +97,14 @@ interface WorkflowsState {
   pageSize: number;
   bookIdFilter: string | null;
   statusFilter: WorkflowRunStatus | null;
+  /** 模板筛选（`null` 表示全部模板）；同时透传为 `?template=` 查询串 */
+  templateFilter: WorkflowTemplate | null;
   listLoading: boolean;
   listError: string | null;
+
+  /* 模板目录 */
+  /** 4 套工作流模板元数据（默认由共享常量兜底，`loadTemplates()` 可刷新为服务端口径） */
+  templates: WorkflowTemplateDefinitionDto[];
 
   /* 当前选中批次详情 */
   selectedRunId: string | null;
@@ -109,6 +119,10 @@ interface WorkflowsState {
   createErrorCode: FrontendErrorCode | null;
   mutating: boolean;
   retryingStepId: string | null;
+  /** 是否正在提交蓝图审核放行（`blueprint_hitl` 门禁主按钮） */
+  approving: boolean;
+  /** 正在保存蓝图的步骤 ID（弹窗保存按钮 loading 判定） */
+  savingBlueprintStepId: string | null;
 
   /* 实时连接 */
   sseStatus: WorkflowSseStatus;
@@ -150,8 +164,11 @@ export const useWorkflowsStore = defineStore('fx-workflows', {
     pageSize: 20,
     bookIdFilter: null,
     statusFilter: null,
+    templateFilter: null,
     listLoading: false,
     listError: null,
+
+    templates: [...WORKFLOW_TEMPLATE_DEFINITIONS],
 
     selectedRunId: null,
     selectedRun: null,
@@ -163,6 +180,8 @@ export const useWorkflowsStore = defineStore('fx-workflows', {
     createErrorCode: null,
     mutating: false,
     retryingStepId: null,
+    approving: false,
+    savingBlueprintStepId: null,
 
     sseStatus: 'disconnected',
     eventsRequested: false,
@@ -186,6 +205,11 @@ export const useWorkflowsStore = defineStore('fx-workflows', {
       }
       return Math.max(1, Math.ceil(state.total / state.pageSize));
     },
+    /** 按模板标识读取声明式元数据（模板目录缺项时返回 `undefined`）。 */
+    templateById(state) {
+      return (template: WorkflowTemplate): WorkflowTemplateDefinitionDto | undefined =>
+        state.templates.find((item) => item.id === template);
+    },
   },
 
   actions: {
@@ -200,6 +224,7 @@ export const useWorkflowsStore = defineStore('fx-workflows', {
         const response = await workflowsApi.list({
           bookId: this.bookIdFilter ?? undefined,
           status: this.statusFilter ?? undefined,
+          template: this.templateFilter ?? undefined,
           page: this.page,
           pageSize: this.pageSize,
         });
@@ -226,12 +251,39 @@ export const useWorkflowsStore = defineStore('fx-workflows', {
       this.page = 1;
     },
 
+    /** 模板筛选：切换后回到第一页，由调用方触发 `loadRuns()`。 */
+    setTemplateFilter(template: WorkflowTemplate | null): void {
+      this.templateFilter = template;
+      this.page = 1;
+    },
+
     async goToPage(page: number): Promise<void> {
       if (page < 1 || page === this.page) {
         return;
       }
       this.page = page;
       await this.loadRuns();
+    },
+
+    /* ------------------------------------------------------------------ */
+    /*                              模板目录                              */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 拉取 `GET /workflows/templates` 的 4 套模板元数据。
+     * 失败时回退到共享常量 `WORKFLOW_TEMPLATE_DEFINITIONS`，保证控制台始终可用。
+     */
+    async loadTemplates(): Promise<void> {
+      try {
+        const response = await workflowsApi.listTemplates();
+        if (response.templates.length === 0) {
+          this.templates = [...WORKFLOW_TEMPLATE_DEFINITIONS];
+          return;
+        }
+        this.templates = response.templates;
+      } catch {
+        this.templates = [...WORKFLOW_TEMPLATE_DEFINITIONS];
+      }
     },
 
     /* ------------------------------------------------------------------ */
@@ -304,6 +356,46 @@ export const useWorkflowsStore = defineStore('fx-workflows', {
       await this.runMutation(() => workflowsApi.resumeRun(runId, payload));
     },
 
+    /**
+     * 蓝图审核放行（`blueprint_hitl` Phase B）。
+     * 成功后同步刷新选中批次详情与列表摘要，便于时间线立即切回成文阶段。
+     */
+    async approveRun(runId: string, maxCostUsd?: number | null): Promise<void> {
+      this.approving = true;
+      try {
+        await this.runMutation(() =>
+          workflowsApi.approveRun(runId, maxCostUsd === undefined ? {} : { maxCostUsd }),
+        );
+      } finally {
+        this.approving = false;
+      }
+    },
+
+    /**
+     * 在线保存单章结构化蓝图（仅 `awaiting_approval` / `paused` 可用）。
+     * 成功后原地替换 `selectedRun.steps` 中的对应步骤，避免整批详情重拉。
+     */
+    async updateStepBlueprint(
+      runId: string,
+      stepId: string,
+      blueprint: ChapterBlueprint,
+    ): Promise<WorkflowStepDto> {
+      this.savingBlueprintStepId = stepId;
+      try {
+        const updated = await workflowsApi.updateStepBlueprint(runId, stepId, { blueprint });
+        const current = this.selectedRun;
+        if (current !== null && current.id === runId) {
+          this.selectedRun = {
+            ...current,
+            steps: current.steps.map((step) => (step.id === updated.id ? updated : step)),
+          };
+        }
+        return updated;
+      } finally {
+        this.savingBlueprintStepId = null;
+      }
+    },
+
     async cancelRun(runId: string): Promise<void> {
       await this.runMutation(() => workflowsApi.cancelRun(runId));
     },
@@ -360,10 +452,15 @@ export const useWorkflowsStore = defineStore('fx-workflows', {
         touchedSelection = true;
       }
 
-      // 终态 / 暂停 / 步骤收敛时补全 `criticIssues` 等实时事件未携带的字段
+      // 终态 / 暂停 / 审核门禁 / 蓝图就绪时补全 `criticIssues`、`blueprint` 等
+      // 实时事件未携带的重量级字段（`blueprint` 只随详情接口下发）。
       const stepSettled = event.stepStatus === 'completed' || event.stepStatus === 'failed';
       const runSettled = event.status === 'paused' || isWorkflowTerminalStatus(event.status);
-      if (!knownRun || (touchedSelection && (stepSettled || runSettled))) {
+      const awaitingApproval =
+        event.type === 'workflow.awaiting_approval' ||
+        event.status === 'awaiting_approval' ||
+        event.stepStage === 'blueprint_ready';
+      if (!knownRun || awaitingApproval || (touchedSelection && (stepSettled || runSettled))) {
         this.scheduleRefresh();
       }
 
