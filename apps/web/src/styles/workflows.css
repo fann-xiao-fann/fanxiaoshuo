@@ -753,3 +753,314 @@
   color: var(--fx-info);
   font-size: 11.5px;
 }
+
+/* ── 模板筛选与批次卡片徽标（Change 7） ─────────────────────────────────── */
+.fx-wf-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.fx-wf-run.is-awaiting {
+  border-color: var(--fx-warning);
+  background: var(--fx-warning-soft);
+}
+
+.fx-wf-run.is-awaiting.is-active {
+  box-shadow: inset 3px 0 0 var(--fx-warning);
+}
+
+.fx-wf-run__tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fx-wf-run__template {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--fx-border-color);
+  background: var(--fx-bg-subtle);
+  font-size: 10.5px;
+  color: var(--fx-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.fx-wf-run__template.is-awaiting {
+  border-color: var(--fx-warning);
+  color: var(--fx-warning);
+  background: var(--fx-bg-surface);
+}
+
+.fx-wf-run__gate {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--fx-bg-surface);
+  border: 1px dashed var(--fx-warning);
+  font-size: 10.5px;
+  font-weight: 620;
+  color: var(--fx-warning);
+}
+
+/* ── 模板卡片选择区 ────────────────────────────────────────────────────── */
+.fx-wf-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(238px, 1fr));
+  gap: 10px;
+}
+
+.fx-wf-template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-surface);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.fx-wf-template-card:hover {
+  border-color: var(--fx-border-strong);
+  transform: translateY(-1px);
+}
+
+.fx-wf-template-card.is-active {
+  border-color: var(--fx-accent);
+  background: var(--fx-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--fx-accent);
+}
+
+.fx-wf-template-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fx-wf-template-card__name {
+  font-size: 13px;
+  font-weight: 660;
+  color: var(--fx-text-primary);
+}
+
+.fx-wf-template-card__tagline {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fx-accent);
+}
+
+.fx-wf-template-card__desc {
+  font-size: 11.5px;
+  line-height: 1.68;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-wf-template-card__badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.fx-wf-template-card__badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--fx-border-color);
+  background: var(--fx-bg-subtle);
+  font-size: 10.5px;
+  color: var(--fx-text-secondary);
+}
+
+.fx-wf-mode-card.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.fx-wf-param.is-highlight {
+  border-color: var(--fx-accent);
+  background: var(--fx-accent-soft);
+}
+
+/* ── 蓝图审核门禁横幅 ──────────────────────────────────────────────────── */
+.fx-wf-approval-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border: 1px solid var(--fx-warning);
+  border-radius: var(--fx-radius-lg);
+  background: var(--fx-warning-soft);
+  box-shadow: var(--fx-shadow-soft);
+}
+
+.fx-wf-approval-banner__text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 260px;
+  flex: 1;
+}
+
+.fx-wf-approval-banner__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 680;
+  color: var(--fx-warning);
+}
+
+.fx-wf-approval-banner__desc {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fx-text-secondary);
+}
+
+.fx-wf-approval-banner__form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fx-wf-template-tag {
+  font-family: var(--fx-font-mono);
+}
+
+/* ── 步骤蓝图摘要 / 去 AI 味对比徽标 ───────────────────────────────────── */
+.fx-wf-blueprint-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--fx-border-color);
+  border-left: 3px solid var(--fx-info);
+  border-radius: var(--fx-radius-sm);
+  background: var(--fx-bg-subtle);
+}
+
+.fx-wf-blueprint-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fx-wf-blueprint-card__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 640;
+  color: var(--fx-info);
+}
+
+.fx-wf-blueprint-card__goal {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fx-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.fx-wf-blueprint-card__hook {
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--fx-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.fx-wf-deslop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fx-wf-deslop__cliche {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--fx-border-color);
+  background: var(--fx-bg-subtle);
+  font-family: var(--fx-font-mono);
+  font-size: 10.5px;
+  color: var(--fx-text-tertiary);
+}
+
+/* ── 章节蓝图编辑弹窗 ──────────────────────────────────────────────────── */
+.fx-wf-blueprint-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 64vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.fx-wf-blueprint-modal__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fx-wf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fx-wf-field__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fx-wf-field__label {
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--fx-text-primary);
+}
+
+.fx-wf-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.fx-wf-beat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+}
+
+.fx-wf-beat {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.fx-wf-beat__index {
+  flex: none;
+  margin-top: 6px;
+  min-width: 46px;
+  font-family: var(--fx-font-mono);
+  font-size: 10.5px;
+  color: var(--fx-text-tertiary);
+}

@@ -5,6 +5,7 @@ import {
   WORKFLOW_RUN_STATUS_LABELS,
   type WorkflowMode,
   type WorkflowRunStatus,
+  type WorkflowTemplate,
 } from '@fanxiaoshuo/shared';
 import {
   NAlert,
@@ -54,6 +55,7 @@ const RUN_STATUS_TAG_TYPE: Record<
   queued: 'info',
   running: 'warning',
   paused: 'warning',
+  awaiting_approval: 'warning',
   completed: 'success',
   failed: 'error',
   cancelled: 'default',
@@ -66,6 +68,20 @@ const statusOptions = [
     value: status,
   })),
 ];
+
+/** 模板筛选下拉：选项来自 Store 的模板目录（服务端刷新失败时由共享兜底）。 */
+const templateOptions = computed(() => [
+  { label: '全部模板', value: 'all' },
+  ...workflowsStore.templates.map((item) => ({ label: item.name, value: item.id })),
+]);
+
+const templateFilterValue = computed<string>({
+  get: () => workflowsStore.templateFilter ?? 'all',
+  set: (value: string) => {
+    workflowsStore.setTemplateFilter(value === 'all' ? null : (value as WorkflowTemplate));
+    void reload();
+  },
+});
 
 const statusFilterValue = computed<string>({
   get: () => workflowsStore.statusFilter ?? 'all',
@@ -86,6 +102,11 @@ function runProgress(completed: number, total: number): number {
 
 function modeLabel(mode: WorkflowMode): string {
   return WORKFLOW_MODE_LABELS[mode];
+}
+
+/** 模板展示名：优先用模板目录（服务端下发），缺失时回退到 ID。 */
+function templateName(template: WorkflowTemplate): string {
+  return workflowsStore.templates.find((item) => item.id === template)?.name ?? template;
 }
 
 async function reload(): Promise<void> {
@@ -143,6 +164,7 @@ async function goToPage(page: number): Promise<void> {
 }
 
 onMounted(() => {
+  void workflowsStore.loadTemplates();
   void initialLoad();
   workflowsStore.connectEvents();
 });
@@ -163,7 +185,8 @@ onUnmounted(() => {
           <div>
             <div class="fx-panel__title">批量流水线</div>
             <div class="fx-panel__subtitle">
-              多 Agent 无人值守批量成文：拆细纲 → 写正文 → 审稿返工 → 提炼摘要，实时追踪每章阶段、审稿得分与费用消耗。
+              多 Agent 无人值守批量成文：4 套工作流模板（标准写书 / 拆书仿写分段 / 蓝图人审协同 /
+              爆款去 AI 味），实时追踪每章阶段、蓝图审核门禁、审稿得分与费用消耗。
             </div>
           </div>
         </div>
@@ -201,20 +224,29 @@ onUnmounted(() => {
           <aside class="fx-wf-sidebar">
             <div class="fx-wf-sidebar__head">
               <span class="fx-wf-sidebar__title">批次列表</span>
+              <span class="fx-tertiary" style="font-size: 11px">共 {{ workflowsStore.total }} 条</span>
+            </div>
+
+            <div class="fx-wf-filters">
               <n-select
                 v-model:value="statusFilterValue"
                 size="small"
                 :options="statusOptions"
-                style="width: 118px"
+              />
+              <n-select
+                v-model:value="templateFilterValue"
+                size="small"
+                :options="templateOptions"
+                placeholder="全部模板"
               />
             </div>
 
             <n-spin :show="workflowsStore.listLoading">
               <div v-if="isListEmpty" class="fx-wf-empty">
                 {{
-                  workflowsStore.statusFilter === null
-                    ? '还没有批量任务。点击右上角「新建批量任务」，选择书籍与章节即可开始无人值守成文。'
-                    : '当前状态下没有批次，试试切换筛选条件。'
+                  workflowsStore.statusFilter === null && workflowsStore.templateFilter === null
+                    ? '还没有批量任务。点击右上角「新建批量任务」，选择模板、书籍与章节即可开始无人值守成文。'
+                    : '当前筛选条件下没有批次，试试切换状态或模板。'
                 }}
               </div>
 
@@ -224,7 +256,10 @@ onUnmounted(() => {
                   :key="item.id"
                   :class="[
                     'fx-wf-run',
-                    { 'is-active': workflowsStore.selectedRunId === item.id },
+                    {
+                      'is-active': workflowsStore.selectedRunId === item.id,
+                      'is-awaiting': item.status === 'awaiting_approval',
+                    },
                   ]"
                   @click="selectRun(item.id)"
                 >
@@ -233,6 +268,19 @@ onUnmounted(() => {
                     <n-tag size="tiny" round :bordered="false" :type="RUN_STATUS_TAG_TYPE[item.status]">
                       {{ WORKFLOW_RUN_STATUS_LABELS[item.status] }}
                     </n-tag>
+                  </div>
+                  <div class="fx-wf-run__tags">
+                    <span
+                      :class="[
+                        'fx-wf-run__template',
+                        { 'is-awaiting': item.status === 'awaiting_approval' },
+                      ]"
+                    >
+                      {{ templateName(item.template) }}
+                    </span>
+                    <span v-if="item.status === 'awaiting_approval'" class="fx-wf-run__gate">
+                      蓝图待批准
+                    </span>
                   </div>
                   <div class="fx-wf-run__meta">
                     <span>{{ modeLabel(item.mode) }}</span>

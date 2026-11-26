@@ -1,9 +1,13 @@
-import type {
-  WorkflowEvent,
-  WorkflowRunConfig,
-  WorkflowRunDetailDto,
-  WorkflowRunSummaryDto,
-  WorkflowStepDto,
+import {
+  WORKFLOW_TEMPLATE_DEFINITIONS,
+  type ChapterBlueprint,
+  type WorkflowDeslopReport,
+  type WorkflowEvent,
+  type WorkflowRunConfig,
+  type WorkflowRunDetailDto,
+  type WorkflowRunSummaryDto,
+  type WorkflowStepDto,
+  type WorkflowTemplateDefinitionDto,
 } from '@fanxiaoshuo/shared';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +22,9 @@ vi.mock('@/api/workflows', () => ({
     cancelRun: vi.fn(),
     retryStep: vi.fn(),
     deleteRun: vi.fn(),
+    listTemplates: vi.fn(),
+    updateStepBlueprint: vi.fn(),
+    approveRun: vi.fn(),
     eventsUrl: vi.fn(),
   },
 }));
@@ -48,6 +55,30 @@ const CONFIG: WorkflowRunConfig = {
   enableSummary: true,
   maxContextTokens: 64_000,
   instruction: '',
+  template: 'standard',
+  referenceBlueprintId: null,
+  platformFlavor: null,
+  enableDeslop: false,
+  segmentCount: 3,
+};
+
+const BLUEPRINT: ChapterBlueprint = {
+  chapterGoal: '夺回夜灯城的码头钥匙',
+  sceneBeats: ['码头对峙', '暗巷追踪', '灯塔决断'],
+  coreConflict: '守夜人的旧誓与家族血债',
+  turningPoint: '老账房交出真正的钥匙拓片',
+  foreshadowingHooks: ['锈蚀铜牌上的陌生徽记'],
+  characterStates: ['沈砚：左臂受伤，仍在强撑'],
+  endingHook: '灯塔熄灭前一瞬，海面浮起第二艘船',
+};
+
+const DESLOP_REPORT: WorkflowDeslopReport = {
+  applied: true,
+  beforeClicheCount: 6,
+  afterClicheCount: 0,
+  matchedCliches: ['不由得', '眼中闪过一丝'],
+  scoreBefore: 64,
+  scoreAfter: 100,
 };
 
 function makeStep(overrides: Partial<WorkflowStepDto> = {}): WorkflowStepDto {
@@ -64,6 +95,8 @@ function makeStep(overrides: Partial<WorkflowStepDto> = {}): WorkflowStepDto {
     criticPassed: null,
     criticSummary: null,
     criticIssues: [],
+    blueprint: null,
+    deslopReport: null,
     outputWordCount: 0,
     inputTokens: 0,
     outputTokens: 0,
@@ -87,6 +120,9 @@ function makeSummary(overrides: Partial<WorkflowRunSummaryDto> = {}): WorkflowRu
     mode: 'full_pipeline',
     status: 'queued',
     config: CONFIG,
+    template: 'standard',
+    blueprintApproved: false,
+    approvedAt: null,
     totalSteps: 2,
     completedSteps: 0,
     failedSteps: 0,
@@ -198,6 +234,9 @@ const resumeMock = vi.mocked(workflowsApi.resumeRun);
 const cancelMock = vi.mocked(workflowsApi.cancelRun);
 const retryMock = vi.mocked(workflowsApi.retryStep);
 const deleteMock = vi.mocked(workflowsApi.deleteRun);
+const listTemplatesMock = vi.mocked(workflowsApi.listTemplates);
+const updateStepBlueprintMock = vi.mocked(workflowsApi.updateStepBlueprint);
+const approveMock = vi.mocked(workflowsApi.approveRun);
 const eventsUrlMock = vi.mocked(workflowsApi.eventsUrl);
 
 let store: ReturnType<typeof useWorkflowsStore>;
@@ -230,6 +269,7 @@ describe('useWorkflowsStore · 批次列表与创建', () => {
     expect(listMock).toHaveBeenCalledWith({
       bookId: undefined,
       status: undefined,
+      template: undefined,
       page: 1,
       pageSize: 20,
     });
@@ -577,5 +617,241 @@ describe('useWorkflowsStore · SSE 订阅与轮询兜底', () => {
 
     expect(store.sseStatus).toBe('error');
     store.disconnectEvents();
+  });
+});
+
+describe('useWorkflowsStore · 模板目录与筛选', () => {
+  it('默认以共享模板定义兜底，loadTemplates 可刷新为服务端口径', async () => {
+    expect(store.templates).toHaveLength(WORKFLOW_TEMPLATE_DEFINITIONS.length);
+    expect(store.templates.map((item) => item.id)).toEqual([
+      'standard',
+      'deconstruct_imitate',
+      'blueprint_hitl',
+      'viral_deslop',
+    ]);
+
+    const remote: WorkflowTemplateDefinitionDto[] = WORKFLOW_TEMPLATE_DEFINITIONS.map((item) =>
+      item.id === 'viral_deslop' ? { ...item, tagline: '服务端最新卖点' } : { ...item },
+    );
+    listTemplatesMock.mockResolvedValue({ templates: remote });
+
+    await store.loadTemplates();
+
+    expect(listTemplatesMock).toHaveBeenCalledTimes(1);
+    expect(store.templateById('viral_deslop')?.tagline).toBe('服务端最新卖点');
+    expect(store.templateById('blueprint_hitl')?.supportsApprovalGate).toBe(true);
+  });
+
+  it('模板目录拉取失败时静默回退到共享定义', async () => {
+    listTemplatesMock.mockRejectedValue(
+      new ApiClientError('后端未启动', { code: 'NETWORK_ERROR', status: 0 }),
+    );
+
+    await store.loadTemplates();
+
+    expect(store.templates).toHaveLength(WORKFLOW_TEMPLATE_DEFINITIONS.length);
+    expect(store.listError).toBeNull();
+  });
+
+  it('模板筛选写入查询串并重置到第一页', async () => {
+    store.page = 3;
+    listMock.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+
+    store.setTemplateFilter('blueprint_hitl');
+    await store.loadRuns();
+
+    expect(store.templateFilter).toBe('blueprint_hitl');
+    expect(listMock).toHaveBeenCalledWith({
+      bookId: undefined,
+      status: undefined,
+      template: 'blueprint_hitl',
+      page: 1,
+      pageSize: 20,
+    });
+
+    store.setTemplateFilter(null);
+    expect(store.templateFilter).toBeNull();
+  });
+});
+
+describe('useWorkflowsStore · 蓝图人审协同流', () => {
+  it('workflow.awaiting_approval 事件收敛批次状态并防抖补拉蓝图详情', async () => {
+    vi.useFakeTimers();
+    store.runs = [makeSummary({ status: 'running', template: 'blueprint_hitl' })];
+    store.total = 1;
+    store.selectedRunId = RUN_ID;
+    store.selectedRun = makeDetail({ status: 'running', template: 'blueprint_hitl' });
+    getRunMock.mockResolvedValue(
+      makeDetail({
+        status: 'awaiting_approval',
+        template: 'blueprint_hitl',
+        steps: [
+          makeStep({ status: 'pending', stage: 'blueprint_ready', blueprint: BLUEPRINT }),
+          makeStep({
+            id: STEP_2,
+            chapterId: CHAPTER_2,
+            stepIndex: 1,
+            chapterTitleSnapshot: '第2章 灯下',
+            status: 'pending',
+            stage: 'blueprint_ready',
+            blueprint: BLUEPRINT,
+          }),
+        ],
+      }),
+    );
+    listMock.mockResolvedValue({
+      items: [makeSummary({ status: 'awaiting_approval', template: 'blueprint_hitl' })],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    });
+
+    store.applyWorkflowEvent(
+      makeEvent({ type: 'workflow.awaiting_approval', status: 'awaiting_approval' }),
+    );
+
+    expect(store.selectedRun?.status).toBe('awaiting_approval');
+    expect(store.runs[0]?.status).toBe('awaiting_approval');
+    expect(getRunMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(WORKFLOW_REFRESH_DEBOUNCE_MS + 20);
+
+    expect(getRunMock).toHaveBeenCalledWith(RUN_ID);
+    expect(store.selectedRun?.steps[0]?.blueprint?.turningPoint).toBe(
+      '老账房交出真正的钥匙拓片',
+    );
+    expect(store.selectedRun?.steps[0]?.stage).toBe('blueprint_ready');
+    // `awaiting_approval` 非终态：不写入结束时间
+    expect(store.selectedRun?.finishedAt).toBeNull();
+  });
+
+  it('阶段事件 segmenting / refining / deslopping 直接合并而不触发补拉', () => {
+    store.runs = [makeSummary({ status: 'running' })];
+    store.selectedRunId = RUN_ID;
+    store.selectedRun = makeDetail({ status: 'running' });
+
+    for (const stage of ['segmenting', 'refining', 'deslopping'] as const) {
+      store.applyWorkflowEvent(
+        makeEvent({
+          stepId: STEP_1,
+          chapterId: CHAPTER_1,
+          stepIndex: 0,
+          stepStatus: 'running',
+          stepStage: stage,
+        }),
+      );
+      expect(store.selectedRun?.steps[0]?.stage).toBe(stage);
+    }
+
+    expect(getRunMock).not.toHaveBeenCalled();
+  });
+
+  it('在线保存章节蓝图后原地更新选中批次的对应步骤', async () => {
+    store.runs = [makeSummary({ status: 'awaiting_approval', template: 'blueprint_hitl' })];
+    store.total = 1;
+    store.selectedRunId = RUN_ID;
+    store.selectedRun = makeDetail({ status: 'awaiting_approval' });
+    const updated = makeStep({
+      status: 'pending',
+      stage: 'blueprint_ready',
+      blueprint: BLUEPRINT,
+    });
+    updateStepBlueprintMock.mockResolvedValue(updated);
+
+    const saved = await store.updateStepBlueprint(RUN_ID, STEP_1, BLUEPRINT);
+
+    expect(updateStepBlueprintMock).toHaveBeenCalledWith(RUN_ID, STEP_1, { blueprint: BLUEPRINT });
+    expect(saved.blueprint?.chapterGoal).toBe(BLUEPRINT.chapterGoal);
+    expect(store.selectedRun?.steps[0]?.blueprint?.sceneBeats).toHaveLength(3);
+    expect(store.selectedRun?.steps[1]?.blueprint).toBeNull();
+    expect(store.savingBlueprintStepId).toBeNull();
+    // 详情已原地更新，不需要整批重拉
+    expect(getRunMock).not.toHaveBeenCalled();
+  });
+
+  it('保存蓝图失败时收敛 loading 并向调用方抛出错误', async () => {
+    store.selectedRunId = RUN_ID;
+    store.selectedRun = makeDetail({ status: 'awaiting_approval' });
+    updateStepBlueprintMock.mockRejectedValue(
+      new ApiClientError('当前状态不允许修改蓝图', {
+        code: 'WORKFLOW_INVALID_STATE',
+        status: 409,
+      }),
+    );
+
+    await expect(store.updateStepBlueprint(RUN_ID, STEP_1, BLUEPRINT)).rejects.toThrow(
+      '当前状态不允许修改蓝图',
+    );
+
+    expect(store.savingBlueprintStepId).toBeNull();
+    expect(store.selectedRun?.steps[0]?.blueprint).toBeNull();
+  });
+
+  it('批准放行后同步批次状态、蓝图批准标记与列表摘要', async () => {
+    store.runs = [makeSummary({ status: 'awaiting_approval', template: 'blueprint_hitl' })];
+    store.total = 1;
+    store.selectedRunId = RUN_ID;
+    store.selectedRun = makeDetail({ status: 'awaiting_approval', template: 'blueprint_hitl' });
+    approveMock.mockResolvedValue(
+      makeDetail({
+        status: 'queued',
+        template: 'blueprint_hitl',
+        blueprintApproved: true,
+        approvedAt: LATER,
+        maxCostUsd: 9,
+        steps: [
+          makeStep({ status: 'pending', stage: 'idle', blueprint: BLUEPRINT }),
+          makeStep({ id: STEP_2, chapterId: CHAPTER_2, stepIndex: 1 }),
+        ],
+      }),
+    );
+
+    await store.approveRun(RUN_ID, 9);
+
+    expect(approveMock).toHaveBeenCalledWith(RUN_ID, { maxCostUsd: 9 });
+    expect(store.approving).toBe(false);
+    expect(store.selectedRun?.status).toBe('queued');
+    expect(store.selectedRun?.blueprintApproved).toBe(true);
+    expect(store.selectedRun?.approvedAt).toBe(LATER);
+    expect(store.selectedRun?.maxCostUsd).toBe(9);
+    expect(store.selectedRun?.steps[0]?.blueprint?.endingHook).toBe(BLUEPRINT.endingHook);
+    expect(store.runs[0]?.status).toBe('queued');
+    expect(store.runs[0]?.blueprintApproved).toBe(true);
+    expect(store.runs[0]).not.toHaveProperty('steps');
+  });
+
+  it('未传预算时以空负载批准放行', async () => {
+    store.selectedRunId = RUN_ID;
+    store.selectedRun = makeDetail({ status: 'awaiting_approval', template: 'blueprint_hitl' });
+    approveMock.mockResolvedValue(
+      makeDetail({ status: 'queued', template: 'blueprint_hitl', blueprintApproved: true }),
+    );
+
+    await store.approveRun(RUN_ID);
+
+    expect(approveMock).toHaveBeenCalledWith(RUN_ID, {});
+    expect(store.selectedRun?.status).toBe('queued');
+  });
+
+  it('去 AI 味报告随详情下发后可被直接读取', () => {
+    store.selectedRunId = RUN_ID;
+    store.selectedRun = makeDetail({
+      status: 'completed',
+      template: 'viral_deslop',
+      steps: [
+        makeStep({
+          status: 'completed',
+          stage: 'done',
+          criticScore: 88,
+          deslopReport: DESLOP_REPORT,
+        }),
+      ],
+    });
+
+    const report = store.selectedRun?.steps[0]?.deslopReport;
+    expect(report?.applied).toBe(true);
+    expect(report?.beforeClicheCount).toBe(6);
+    expect(report?.afterClicheCount).toBe(0);
+    expect(report?.scoreAfter).toBe(100);
   });
 });

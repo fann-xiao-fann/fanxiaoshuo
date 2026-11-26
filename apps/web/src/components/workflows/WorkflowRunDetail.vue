@@ -7,7 +7,9 @@ import {
   WORKFLOW_RUN_STATUS_LABELS,
   WORKFLOW_STEP_STAGE_LABELS,
   WORKFLOW_STEP_STATUS_LABELS,
+  WORKFLOW_TEMPLATE_LABELS,
   isWorkflowTerminalStatus,
+  type WorkflowDeslopReport,
   type WorkflowRunDetailDto,
   type WorkflowRunStatus,
   type WorkflowStepDto,
@@ -26,18 +28,22 @@ import {
   useMessage,
 } from 'naive-ui';
 import {
+  CheckmarkCircleOutline,
   ChevronDownOutline,
   ChevronForwardOutline,
   CreateOutline,
+  DocumentTextOutline,
   PauseOutline,
   PlayOutline,
   RefreshOutline,
+  ShieldCheckmarkOutline,
   TrashOutline,
   TrendingUpOutline,
 } from '@vicons/ionicons5';
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { describeError } from '@/api/errors';
+import StepBlueprintModal from '@/components/workflows/StepBlueprintModal.vue';
 import { useWorkflowsStore } from '@/stores/workflows';
 import {
   formatDateTime,
@@ -60,6 +66,10 @@ const workflowsStore = useWorkflowsStore();
 
 const expandedStepIds = ref<string[]>([]);
 const newBudget = ref<number | null>(null);
+/** `awaiting_approval` 门禁的可选预算上限（`null` 表示保持不变） */
+const approveBudget = ref<number | null>(null);
+const blueprintVisible = ref(false);
+const blueprintStep = ref<WorkflowStepDto | null>(null);
 
 const RUN_STATUS_TAG_TYPE: Record<
   WorkflowRunStatus,
@@ -68,6 +78,7 @@ const RUN_STATUS_TAG_TYPE: Record<
   queued: 'info',
   running: 'warning',
   paused: 'warning',
+  awaiting_approval: 'warning',
   completed: 'success',
   failed: 'error',
   cancelled: 'default',
@@ -90,9 +101,13 @@ const STEP_STAGE_TAG_TYPE: Record<
 > = {
   idle: 'default',
   planning: 'info',
+  blueprint_ready: 'warning',
   writing: 'info',
+  segmenting: 'info',
+  refining: 'info',
   reviewing: 'warning',
   reworking: 'warning',
+  deslopping: 'success',
   summarizing: 'info',
   done: 'success',
 };
@@ -109,9 +124,18 @@ const canCancel = computed(
     status.value === 'queued' ||
     status.value === 'running' ||
     status.value === 'paused' ||
+    status.value === 'awaiting_approval' ||
     status.value === 'failed',
 );
 const canDelete = computed(() => isWorkflowTerminalStatus(status.value));
+
+/** 是否停在「蓝图审核门禁」（`blueprint_hitl` Phase A 完成、Phase B 未放行）。 */
+const isAwaitingApproval = computed(() => status.value === 'awaiting_approval');
+
+/** 仅待审核 / 已暂停状态允许在线编辑章节蓝图（与服务端 409 约束一致）。 */
+const canEditBlueprint = computed(
+  () => status.value === 'awaiting_approval' || status.value === 'paused',
+);
 
 const stepProgress = computed(() =>
   formatProgressPercent(run.value?.completedSteps ?? 0, run.value?.totalSteps ?? 0),
@@ -140,6 +164,9 @@ watch(
   () => {
     expandedStepIds.value = [];
     newBudget.value = suggestedBudget.value;
+    approveBudget.value = null;
+    blueprintVisible.value = false;
+    blueprintStep.value = null;
   },
   { immediate: true },
 );
@@ -212,13 +239,54 @@ function cancel(): void {
   }
   dialog.warning({
     title: '取消批量任务',
-    content: '取消后剩余章节将被标记为已跳过，已完成的章节成果会完整保留。确认取消？',
+    content:
+      current.status === 'awaiting_approval'
+        ? '取消后已生成的章节蓝图会随批次一起作废，后续不会再进入成文阶段。确认取消？'
+        : '取消后剩余章节将被标记为已跳过，已完成的章节成果会完整保留。确认取消？',
     positiveText: '确认取消',
     negativeText: '继续运行',
     onPositiveClick: () => {
       void mutate(() => workflowsStore.cancelRun(current.id), '批量任务已取消');
     },
   });
+}
+
+/** 一键批准蓝图并开始成文（可选上调预算上限）。 */
+function approve(): void {
+  const current = run.value;
+  if (current === null) {
+    return;
+  }
+  const budget = approveBudget.value;
+  if (
+    budget !== null &&
+    (budget < MIN_WORKFLOW_MAX_COST_USD || budget > MAX_WORKFLOW_MAX_COST_USD)
+  ) {
+    message.error(
+      `预算上限须在 $${MIN_WORKFLOW_MAX_COST_USD} – $${MAX_WORKFLOW_MAX_COST_USD} 之间`,
+    );
+    return;
+  }
+  void mutate(
+    () => workflowsStore.approveRun(current.id, budget ?? undefined),
+    budget === null
+      ? '蓝图已批准，批次正在进入成文阶段'
+      : `蓝图已批准，预算上调至 $${budget.toFixed(2)} 并开始成文`,
+  );
+}
+
+/** 打开章节蓝图弹窗（编辑权限由批次状态决定）。 */
+function openBlueprint(step: WorkflowStepDto): void {
+  blueprintStep.value = step;
+  blueprintVisible.value = true;
+}
+
+/** 去 AI 味对比徽标文案：精修前后的命中数与洁净度变化。 */
+function deslopBadge(report: WorkflowDeslopReport): string {
+  if (!report.applied) {
+    return `AI 腔检测 ${report.beforeClicheCount} 处 · 洁净度 ${report.scoreBefore}`;
+  }
+  return `去 AI 味：AI 腔 ${report.beforeClicheCount} → ${report.afterClicheCount} · 洁净度 ${report.scoreBefore} → ${report.scoreAfter}`;
 }
 
 function retryStep(step: WorkflowStepDto): void {
@@ -274,8 +342,14 @@ function hasCriticDetail(step: WorkflowStepDto): boolean {
             <n-tag size="small" round :bordered="false" type="info">
               {{ WORKFLOW_MODE_LABELS[run.mode] }}
             </n-tag>
+            <n-tag size="small" round :bordered="false" class="fx-wf-template-tag">
+              {{ WORKFLOW_TEMPLATE_LABELS[run.template] }}
+            </n-tag>
             <n-tag size="small" round :bordered="false" :type="RUN_STATUS_TAG_TYPE[run.status]">
               {{ WORKFLOW_RUN_STATUS_LABELS[run.status] }}
+            </n-tag>
+            <n-tag v-if="run.blueprintApproved" size="small" round :bordered="false" type="success">
+              蓝图已批准
             </n-tag>
             <n-tag
               v-if="run.pauseReason !== null"
@@ -291,6 +365,17 @@ function hasCriticDetail(step: WorkflowStepDto): boolean {
             </n-tag>
             <n-tag v-if="run.config.enableSummary" size="small" round :bordered="false">
               自动摘要
+            </n-tag>
+            <n-tag v-if="run.config.enableDeslop" size="small" round :bordered="false" type="success">
+              去 AI 味精修
+            </n-tag>
+            <n-tag
+              v-if="run.template === 'deconstruct_imitate'"
+              size="small"
+              round
+              :bordered="false"
+            >
+              {{ run.config.segmentCount }} 拍分段
             </n-tag>
           </div>
 
@@ -367,6 +452,47 @@ function hasCriticDetail(step: WorkflowStepDto): boolean {
               <n-icon><refresh-outline /></n-icon>
             </template>
             上调预算并续跑
+          </n-button>
+        </div>
+      </section>
+
+      <!-- 蓝图审核门禁横幅（`blueprint_hitl` Phase A 完成） -->
+      <section v-if="isAwaitingApproval" class="fx-wf-approval-banner">
+        <div class="fx-wf-approval-banner__text">
+          <div class="fx-wf-approval-banner__title">
+            <n-icon size="16"><shield-checkmark-outline /></n-icon>
+            蓝图审核门禁 · 全批 {{ run.totalSteps }} 章结构化蓝图已生成，等待你确认
+          </div>
+          <div class="fx-wf-approval-banner__desc">
+            尚未调用执笔写手撰写任何正文。请逐章检查并在下方直接编辑「目标 / 叙事节拍 / 冲突 /
+            转折 / 伏笔 / 人物状态 / 章尾钩子」；批准后 Worker 才会按你确认后的蓝图进入成文阶段。
+          </div>
+        </div>
+        <div class="fx-wf-approval-banner__form">
+          <n-input-number
+            v-model:value="approveBudget"
+            :min="MIN_WORKFLOW_MAX_COST_USD"
+            :max="MAX_WORKFLOW_MAX_COST_USD"
+            :step="0.5"
+            :precision="4"
+            clearable
+            placeholder="预算上限（可不改）"
+            style="width: 178px"
+          >
+            <template #prefix>$</template>
+          </n-input-number>
+          <n-button
+            type="primary"
+            :loading="workflowsStore.approving || workflowsStore.mutating"
+            @click="approve"
+          >
+            <template #icon>
+              <n-icon><checkmark-circle-outline /></n-icon>
+            </template>
+            批准蓝图并开始成文
+          </n-button>
+          <n-button quaternary :disabled="workflowsStore.mutating" @click="cancel">
+            取消批次
           </n-button>
         </div>
       </section>
@@ -486,6 +612,19 @@ function hasCriticDetail(step: WorkflowStepDto): boolean {
 
               <div class="fx-wf-step__actions">
                 <n-button
+                  v-if="step.blueprint !== null"
+                  size="tiny"
+                  quaternary
+                  secondary
+                  type="info"
+                  @click="openBlueprint(step)"
+                >
+                  <template #icon>
+                    <n-icon><document-text-outline /></n-icon>
+                  </template>
+                  {{ canEditBlueprint ? '查看/编辑蓝图' : '查看蓝图' }}
+                </n-button>
+                <n-button
                   v-if="step.status === 'failed'"
                   size="tiny"
                   type="primary"
@@ -538,6 +677,46 @@ function hasCriticDetail(step: WorkflowStepDto): boolean {
               </span>
             </div>
 
+            <div v-if="step.blueprint !== null" class="fx-wf-blueprint-card">
+              <div class="fx-wf-blueprint-card__head">
+                <span class="fx-wf-blueprint-card__label">
+                  <n-icon size="12"><document-text-outline /></n-icon>
+                  章节蓝图
+                </span>
+                <n-tag size="tiny" round :bordered="false" type="info">
+                  {{ step.blueprint.sceneBeats.length }} 个叙事节拍
+                </n-tag>
+                <span v-if="!canEditBlueprint" class="fx-tertiary" style="font-size: 11px">
+                  只读
+                </span>
+              </div>
+              <div class="fx-wf-blueprint-card__goal">
+                {{ step.blueprint.chapterGoal.length > 0 ? step.blueprint.chapterGoal : '（未填写本章目标）' }}
+              </div>
+              <div class="fx-wf-blueprint-card__hook">
+                章尾钩子：
+                <span>{{ step.blueprint.endingHook.length > 0 ? step.blueprint.endingHook : '—' }}</span>
+              </div>
+            </div>
+
+            <div v-if="step.deslopReport !== null" class="fx-wf-deslop">
+              <n-tag
+                size="tiny"
+                round
+                :bordered="false"
+                :type="step.deslopReport.applied ? 'success' : 'default'"
+              >
+                {{ deslopBadge(step.deslopReport) }}
+              </n-tag>
+              <span
+                v-for="cliche in step.deslopReport.matchedCliches"
+                :key="cliche"
+                class="fx-wf-deslop__cliche"
+              >
+                {{ cliche }}
+              </span>
+            </div>
+
             <div v-if="step.errorCode !== null || step.errorMessage !== null" class="fx-wf-step__error">
               <span v-if="step.errorCode !== null" class="fx-mono">{{ step.errorCode }}</span>
               <span v-if="step.errorMessage !== null">{{ step.errorMessage }}</span>
@@ -563,6 +742,13 @@ function hasCriticDetail(step: WorkflowStepDto): boolean {
       <div v-if="run.config.instruction.length > 0" class="fx-wf-instruction">
         <span class="fx-tertiary">全局补充指令：</span>{{ run.config.instruction }}
       </div>
+
+      <step-blueprint-modal
+        v-model:show="blueprintVisible"
+        :run-id="run.id"
+        :step="blueprintStep"
+        :editable="canEditBlueprint"
+      />
     </div>
   </n-spin>
 </template>
