@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Pool, QueryResultRow } from 'pg';
-import { API_ERROR_CODES } from '@fanxiaoshuo/shared';
+import { API_ERROR_CODES, type ChapterBlueprint, type WorkflowDeslopReport } from '@fanxiaoshuo/shared';
 import { createPgWorkflowStore } from '../db/workflow-repository.js';
 
 /**
@@ -60,6 +60,9 @@ const RUN_ROW = {
     // 服务端 config 快照会额外内联 chapterIds，Worker 必须安全忽略而非报错
     chapterIds: [CHAPTER_ID],
   },
+  template: 'standard',
+  blueprint_approved: false,
+  approved_at: null,
   total_steps: 2,
   completed_steps: 1,
   failed_steps: 0,
@@ -87,6 +90,8 @@ const STEP_ROW = {
   rework_count: 0,
   critic_score: null,
   backup_revision_id: null,
+  blueprint_json: null,
+  deslop_report_json: null,
 };
 
 const TOTALS_ROW = {
@@ -142,6 +147,27 @@ const BLUEPRINT_ROW = {
   blueprint_json: REFERENCE_BLUEPRINT_FIXTURE,
 };
 
+/** 结构化章节蓝图（`chapterBlueprintSchema` 100% 通过）。 */
+const CHAPTER_BLUEPRINT_FIXTURE: ChapterBlueprint = {
+  chapterGoal: '交代主角困境并抛出追读悬念',
+  sceneBeats: ['主角被逼入死角', '底牌初现'],
+  coreConflict: '资源与尊严的双重争夺',
+  turningPoint: '底牌提前暴露',
+  foreshadowingHooks: ['神秘令牌来历'],
+  characterStates: ['主角轻伤，心态转为冷静'],
+  endingHook: '门外传来不属于活人的脚步声',
+};
+
+/** 去 AI 味前后对比报告（`workflowDeslopReportSchema` 100% 通过）。 */
+const DESLOP_REPORT_FIXTURE: WorkflowDeslopReport = {
+  applied: true,
+  beforeClicheCount: 12,
+  afterClicheCount: 2,
+  matchedCliches: ['不由得', '眼中闪过一丝'],
+  scoreBefore: 58,
+  scoreAfter: 94,
+};
+
 describe('createPgWorkflowStore', () => {
   it('loadRunWithSteps：解析 config_json、numeric 与时间列，步骤按 step_index 升序', async () => {
     const { pool, calls } = createFakePool((sql) => {
@@ -175,6 +201,17 @@ describe('createPgWorkflowStore', () => {
       enableSummary: true,
       maxContextTokens: 8000,
       instruction: '',
+      // Change 7 新增模板字段均以契约默认值兜底（旧批次零改动兼容）
+      template: 'standard',
+      referenceBlueprintId: null,
+      platformFlavor: null,
+      enableDeslop: false,
+      segmentCount: 3,
+    });
+    expect(loaded?.run).toMatchObject({
+      template: 'standard',
+      blueprintApproved: false,
+      approvedAt: null,
     });
     expect(loaded?.steps).toEqual([
       {
@@ -188,9 +225,17 @@ describe('createPgWorkflowStore', () => {
         reworkCount: 0,
         criticScore: null,
         backupRevisionId: null,
+        blueprint: null,
+        deslopReport: null,
       },
     ]);
     expect(calls[1]?.text).toContain('ORDER BY step_index ASC');
+    // Change 7：批次与步骤都必须读取模板 / 审核门禁 / 蓝图 / 去味报告列
+    expect(calls[0]?.text).toContain('r.template');
+    expect(calls[0]?.text).toContain('r.blueprint_approved');
+    expect(calls[0]?.text).toContain('r.approved_at');
+    expect(calls[1]?.text).toContain('blueprint_json');
+    expect(calls[1]?.text).toContain('deslop_report_json');
   });
 
   it('readRunControlState：轻量读取暂停 / 取消 / 预算控制态', async () => {
@@ -264,6 +309,9 @@ describe('createPgWorkflowStore', () => {
       200,
       0.005,
       REVISION_ID,
+      // 未传蓝图 / 去味报告时写入 NULL（蓝图列由 COALESCE 保留历史值）
+      null,
+      null,
     ]);
 
     const runCall = calls.find((call) =>
@@ -280,6 +328,115 @@ describe('createPgWorkflowStore', () => {
       totalInputTokens: 1100,
       totalOutputTokens: 2200,
     });
+  });
+
+  it('markStepCompleted：同时写入 blueprint_json 与 deslop_report_json（蓝图列用 COALESCE 保留已批准蓝图）', async () => {
+    const { pool, calls } = createFakePool((sql) => {
+      if (sql.startsWith('UPDATE workflow_runs SET completed_steps = ( SELECT count(*)')) {
+        return [TOTALS_ROW];
+      }
+      return [];
+    });
+    const store = createPgWorkflowStore(pool);
+
+    await store.markStepCompleted(RUN_ID, STEP_ID, {
+      reworkCount: 0,
+      criticScore: 90,
+      criticPassed: true,
+      criticSummary: '去味后节奏更紧',
+      criticIssues: [],
+      outputWordCount: 2600,
+      inputTokens: 300,
+      outputTokens: 600,
+      estimatedCostUsd: 0.02,
+      backupRevisionId: REVISION_ID,
+      blueprint: CHAPTER_BLUEPRINT_FIXTURE,
+      deslopReport: DESLOP_REPORT_FIXTURE,
+    });
+
+    const stepCall = calls.find((call) =>
+      normalizeSql(call.text).startsWith("UPDATE workflow_steps SET status = 'completed'"),
+    );
+    expect(stepCall?.text).toContain('blueprint_json = COALESCE($12::jsonb, blueprint_json)');
+    expect(stepCall?.text).toContain('deslop_report_json = $13::jsonb');
+    expect(stepCall?.values.slice(-2)).toEqual([
+      JSON.stringify(CHAPTER_BLUEPRINT_FIXTURE),
+      JSON.stringify(DESLOP_REPORT_FIXTURE),
+    ]);
+  });
+
+  it('markStepBlueprintReady：事务内落盘蓝图 / 阶段置 blueprint_ready 并累加到批次账本', async () => {
+    const { pool, calls } = createFakePool((sql) => {
+      if (sql.startsWith('UPDATE workflow_runs SET completed_steps = ( SELECT count(*)')) {
+        return [{ ...TOTALS_ROW, spent_cost_usd: '0.123000' }];
+      }
+      return [];
+    });
+    const store = createPgWorkflowStore(pool);
+
+    const totals = await store.markStepBlueprintReady(RUN_ID, STEP_ID, {
+      blueprint: CHAPTER_BLUEPRINT_FIXTURE,
+      inputTokens: 30,
+      outputTokens: 70,
+      estimatedCostUsd: 0.003,
+    });
+
+    const normalized = calls.map((call) => normalizeSql(call.text));
+    expect(normalized[0]).toBe('BEGIN');
+    expect(normalized.at(-1)).toBe('COMMIT');
+
+    const stepCall = calls.find((call) =>
+      normalizeSql(call.text).startsWith('UPDATE workflow_steps SET'),
+    );
+    expect(stepCall?.text).toContain("status = 'pending'");
+    expect(stepCall?.text).toContain("stage = 'blueprint_ready'");
+    expect(stepCall?.text).toContain('blueprint_json = $2::jsonb');
+    expect(stepCall?.text).toContain('input_tokens = input_tokens + $3');
+    expect(stepCall?.text).toContain('output_tokens = output_tokens + $4');
+    expect(stepCall?.text).toContain('estimated_cost_usd = estimated_cost_usd + $5');
+    expect(stepCall?.values).toEqual([
+      STEP_ID,
+      JSON.stringify(CHAPTER_BLUEPRINT_FIXTURE),
+      30,
+      70,
+      0.003,
+    ]);
+
+    const runCall = calls.find((call) =>
+      normalizeSql(call.text).startsWith('UPDATE workflow_runs SET completed_steps = ( SELECT count(*)'),
+    );
+    expect(runCall?.values).toEqual([RUN_ID, 0.003, 30, 70]);
+    expect(totals).toEqual({
+      status: 'running',
+      totalSteps: 2,
+      completedSteps: 1,
+      failedSteps: 0,
+      spentCostUsd: 0.123,
+      maxCostUsd: 5,
+      totalInputTokens: 1100,
+      totalOutputTokens: 2200,
+    });
+  });
+
+  it('markRunAwaitingApproval：批次置 awaiting_approval 并清除暂停标记（非终态）', async () => {
+    const { pool, calls } = createFakePool((sql) => {
+      if (sql.startsWith("UPDATE workflow_runs SET status = 'awaiting_approval'")) {
+        return [{ ...TOTALS_ROW, status: 'awaiting_approval' }];
+      }
+      return [];
+    });
+    const store = createPgWorkflowStore(pool);
+
+    const totals = await store.markRunAwaitingApproval(RUN_ID);
+
+    expect(totals.status).toBe('awaiting_approval');
+    expect(calls).toHaveLength(1);
+    const normalized = normalizeSql(calls[0]?.text ?? '');
+    expect(normalized).toContain("status = 'awaiting_approval'");
+    expect(normalized).toContain('pause_requested = false');
+    expect(normalized).toContain('pause_reason = NULL');
+    expect(normalized).not.toContain('finished_at');
+    expect(calls[0]?.values).toEqual([RUN_ID]);
   });
 
   it('markStepFailed / resetStepToPending：保留已耗用量累加到批次账本', async () => {
@@ -604,6 +761,94 @@ describe('createPgWorkflowStore', () => {
       'FROM book_reference_bindings r INNER JOIN reference_blueprints b ON b.id = r.blueprint_id WHERE r.book_id = $1::uuid',
     );
     expect(blueprintCall?.values).toEqual([BOOK_ID]);
+  });
+
+  it('loadChapterContextData：传入 referenceBlueprintId 时按 ID 直接查询并覆盖作品默认绑定', async () => {
+    const explicitBlueprintId = '88888888-8888-4888-8888-888888888888';
+    const { pool, calls } = createFakePool((sql) => {
+      if (sql.startsWith('SELECT title, genre, synopsis, target_chapter_words FROM books')) {
+        return [{ title: '测试之书', genre: '玄幻', synopsis: '简介', target_chapter_words: 3000 }];
+      }
+      if (sql.startsWith('SELECT id, title, volume_id')) {
+        return [
+          {
+            id: CHAPTER_ID,
+            title: '第1章 初入江湖',
+            volume_id: null,
+            sort_order: 0,
+            content_text: '',
+            status: 'outline',
+          },
+        ];
+      }
+      if (sql.startsWith('SELECT title, platform_flavor')) {
+        return [
+          {
+            ...BLUEPRINT_ROW,
+            title: '指定拆书模板',
+            platform_flavor: 'qidian',
+          },
+        ];
+      }
+      return [];
+    });
+    const store = createPgWorkflowStore(pool);
+
+    const context = await store.loadChapterContextData(BOOK_ID, CHAPTER_ID, {
+      referenceBlueprintId: explicitBlueprintId,
+    });
+
+    expect(context.referenceBlueprint).toMatchObject({
+      title: '指定拆书模板',
+      platformFlavor: 'qidian',
+    });
+
+    // 优先按 ID 查询 `reference_blueprints`，绝不回退作品绑定 JOIN
+    const byIdCall = calls.find((call) =>
+      normalizeSql(call.text).startsWith(
+        'SELECT title, platform_flavor, genre, summary, blueprint_json FROM reference_blueprints WHERE id = $1::uuid',
+      ),
+    );
+    expect(byIdCall?.values).toEqual([explicitBlueprintId]);
+    expect(
+      calls.some((call) => normalizeSql(call.text).includes('book_reference_bindings')),
+    ).toBe(false);
+  });
+
+  it('loadChapterContextData：referenceBlueprintId 为 null 时回退作品绑定查询', async () => {
+    const { pool, calls } = createFakePool((sql) => {
+      if (sql.startsWith('SELECT title, genre, synopsis, target_chapter_words FROM books')) {
+        return [{ title: '测试之书', genre: '', synopsis: '', target_chapter_words: 3000 }];
+      }
+      if (sql.startsWith('SELECT id, title, volume_id')) {
+        return [
+          {
+            id: CHAPTER_ID,
+            title: '第1章',
+            volume_id: null,
+            sort_order: 0,
+            content_text: '',
+            status: 'outline',
+          },
+        ];
+      }
+      if (sql.startsWith('SELECT b.title, b.platform_flavor')) return [BLUEPRINT_ROW];
+      return [];
+    });
+    const store = createPgWorkflowStore(pool);
+
+    const context = await store.loadChapterContextData(BOOK_ID, CHAPTER_ID, {
+      referenceBlueprintId: null,
+    });
+
+    expect(context.referenceBlueprint).toMatchObject({ title: '爆款样板书' });
+    const bindingCall = calls.find((call) => call.text.includes('book_reference_bindings'));
+    expect(bindingCall?.values).toEqual([BOOK_ID]);
+    expect(
+      calls.some((call) =>
+        normalizeSql(call.text).includes('FROM reference_blueprints WHERE id = $1::uuid'),
+      ),
+    ).toBe(false);
   });
 
   it('loadChapterContextData：绑定脏蓝图 / 未知平台风味时安全降级（横幅不阻断整批）', async () => {

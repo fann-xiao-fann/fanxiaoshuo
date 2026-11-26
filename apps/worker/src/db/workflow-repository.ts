@@ -2,23 +2,29 @@ import {
   API_ERROR_CODES,
   MAX_RECENT_SUMMARIES_COUNT,
   apiErrorCodeSchema,
+  chapterBlueprintSchema,
   knowledgeCardCategorySchema,
   referenceBlueprintDataSchema,
   referencePlatformSchema,
+  workflowDeslopReportSchema,
   workflowModeSchema,
   workflowPauseReasonSchema,
   workflowRunConfigSchema,
   workflowRunStatusSchema,
   workflowStepStageSchema,
   workflowStepStatusSchema,
+  workflowTemplateSchema,
   type ApiErrorCode,
+  type ChapterBlueprint,
   type KnowledgeCardCategory,
+  type WorkflowDeslopReport,
   type WorkflowMode,
   type WorkflowPauseReason,
   type WorkflowRunConfig,
   type WorkflowRunStatus,
   type WorkflowStepStage,
   type WorkflowStepStatus,
+  type WorkflowTemplate,
 } from '@fanxiaoshuo/shared';
 import type {
   ContextBookInfo,
@@ -64,6 +70,12 @@ export interface WorkflowRunSnapshot extends WorkflowRunProgress {
   readonly bookTitle: string;
   readonly mode: WorkflowMode;
   readonly config: WorkflowRunConfig;
+  /** 工作流模板（旧批次 / 未落列时归一为 `standard`） */
+  readonly template: WorkflowTemplate;
+  /** 蓝图是否已由人工批准放行（`blueprint_hitl` Phase B 门禁） */
+  readonly blueprintApproved: boolean;
+  /** 蓝图批准时间（未批准为 null） */
+  readonly approvedAt: string | null;
   readonly totalInputTokens: number;
   readonly totalOutputTokens: number;
   readonly pauseRequested: boolean;
@@ -87,6 +99,10 @@ export interface WorkflowStepSnapshot {
   readonly reworkCount: number;
   readonly criticScore: number | null;
   readonly backupRevisionId: string | null;
+  /** 本章结构化蓝图（未规划 / 旧批次为 null） */
+  readonly blueprint: ChapterBlueprint | null;
+  /** 本章去 AI 味前后对比报告（未执行去味 / 旧批次为 null） */
+  readonly deslopReport: WorkflowDeslopReport | null;
 }
 
 /** 批次 + 有序步骤。 */
@@ -144,6 +160,24 @@ export interface StepCompletionData {
   readonly outputTokens: number;
   readonly estimatedCostUsd: number;
   readonly backupRevisionId: string | null;
+  /** 本章结构化蓝图（`blueprint_hitl` Phase B 保留作者已批准蓝图） */
+  readonly blueprint?: ChapterBlueprint | null;
+  /** 本章去 AI 味前后对比报告（`viral_deslop` / `enableDeslop` 时落盘） */
+  readonly deslopReport?: WorkflowDeslopReport | null;
+}
+
+/** `markStepBlueprintReady` 参数（`blueprint_hitl` Phase A 单章蓝图落盘）。 */
+export interface StepBlueprintReadyData {
+  readonly blueprint: ChapterBlueprint;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly estimatedCostUsd: number;
+}
+
+/** `loadChapterContextData` 可选上下文装载参数。 */
+export interface ChapterContextLoadOptions {
+  /** 指定参考蓝图 ID 时直接按 ID 加载并覆盖作品默认绑定 */
+  readonly referenceBlueprintId?: string | null;
 }
 
 /** `markStepFailed` 参数（保留已消耗 Token 与费用）。 */
@@ -209,13 +243,28 @@ export interface WorkflowStore {
     stepId: string,
     data: StepCompletionData,
   ): Promise<WorkflowRunTotalsSnapshot>;
+  /**
+   * `blueprint_hitl` Phase A：落盘结构化蓝图、阶段置 `blueprint_ready`，
+   * 并把本次已耗 Token / 费用累加到批次账本（步骤回到 `pending` 等待人工批准）。
+   */
+  markStepBlueprintReady(
+    runId: string,
+    stepId: string,
+    data: StepBlueprintReadyData,
+  ): Promise<WorkflowRunTotalsSnapshot>;
+  /** `blueprint_hitl` Phase A 收尾：批次进入 `awaiting_approval` 审核门禁（非终态）。 */
+  markRunAwaitingApproval(runId: string): Promise<WorkflowRunTotalsSnapshot>;
   markStepFailed(
     runId: string,
     stepId: string,
     data: StepFailureData,
   ): Promise<WorkflowRunTotalsSnapshot>;
   resetStepToPending(stepId: string, data?: StepResetUsage): Promise<void>;
-  loadChapterContextData(bookId: string, chapterId: string): Promise<ChapterContextData>;
+  loadChapterContextData(
+    bookId: string,
+    chapterId: string,
+    options?: ChapterContextLoadOptions,
+  ): Promise<ChapterContextData>;
   persistChapterWorkflowOutputs(
     input: PersistChapterOutputsInput,
   ): Promise<PersistChapterOutputsResult>;
@@ -233,6 +282,9 @@ SELECT
   r.mode,
   r.status,
   r.config_json,
+  r.template,
+  r.blueprint_approved,
+  r.approved_at,
   r.total_steps,
   r.completed_steps,
   r.failed_steps,
@@ -264,7 +316,9 @@ SELECT
   stage,
   rework_count,
   critic_score,
-  backup_revision_id
+  backup_revision_id,
+  blueprint_json,
+  deslop_report_json
 FROM workflow_steps
 WHERE run_id = $1::uuid
 ORDER BY step_index ASC
@@ -306,6 +360,21 @@ SET
   status = 'paused',
   pause_requested = false,
   pause_reason = $2,
+  updated_at = now()
+WHERE id = $1::uuid
+RETURNING ${RETURNING_TOTALS}
+`.trim();
+
+/**
+ * `blueprint_hitl` Phase A 收尾：批次进入 `awaiting_approval` 审核门禁（**非终态**）。
+ * 同时清除暂停标记，避免重复投递任务把门禁误判为用户暂停。
+ */
+const MARK_RUN_AWAITING_APPROVAL_SQL = `
+UPDATE workflow_runs
+SET
+  status = 'awaiting_approval',
+  pause_requested = false,
+  pause_reason = NULL,
   updated_at = now()
 WHERE id = $1::uuid
 RETURNING ${RETURNING_TOTALS}
@@ -383,9 +452,30 @@ SET
   output_tokens = $9,
   estimated_cost_usd = $10,
   backup_revision_id = $11,
+  blueprint_json = COALESCE($12::jsonb, blueprint_json),
+  deslop_report_json = $13::jsonb,
   error_code = NULL,
   error_message = NULL,
   finished_at = now(),
+  updated_at = now()
+WHERE id = $1::uuid
+`.trim();
+
+/**
+ * `blueprint_hitl` Phase A：落盘结构化蓝图并累加本次已耗用量，步骤回到 `pending` 等待人工批准。
+ * 不清除历史 Token / 费用（真实消耗绝不漏算），仅清除错误字段。
+ */
+const MARK_STEP_BLUEPRINT_READY_SQL = `
+UPDATE workflow_steps
+SET
+  status = 'pending',
+  stage = 'blueprint_ready',
+  blueprint_json = $2::jsonb,
+  input_tokens = input_tokens + $3,
+  output_tokens = output_tokens + $4,
+  estimated_cost_usd = estimated_cost_usd + $5,
+  error_code = NULL,
+  error_message = NULL,
   updated_at = now()
 WHERE id = $1::uuid
 `.trim();
@@ -508,6 +598,16 @@ INNER JOIN reference_blueprints b ON b.id = r.blueprint_id
 WHERE r.book_id = $1::uuid
 `.trim();
 
+/**
+ * 批次显式指定的参考拆书蓝图（`workflow_runs.config_json.referenceBlueprintId`）。
+ * 优先级高于作品默认绑定，供 `deconstruct_imitate` 指定具体拆书模板。
+ */
+const SELECT_REFERENCE_BLUEPRINT_BY_ID_SQL = `
+SELECT title, platform_flavor, genre, summary, blueprint_json
+FROM reference_blueprints
+WHERE id = $1::uuid
+`.trim();
+
 const SELECT_SUMMARIES_SQL = `
 SELECT chapter_id, outline, summary, key_events
 FROM chapter_summaries
@@ -581,6 +681,9 @@ interface WorkflowRunRow extends QueryResultRow {
   readonly mode: string;
   readonly status: string;
   readonly config_json: unknown;
+  readonly template: string;
+  readonly blueprint_approved: boolean;
+  readonly approved_at: Date | string | null;
   readonly total_steps: number;
   readonly completed_steps: number;
   readonly failed_steps: number;
@@ -608,6 +711,8 @@ interface WorkflowStepRow extends QueryResultRow {
   readonly rework_count: number;
   readonly critic_score: number | null;
   readonly backup_revision_id: string | null;
+  readonly blueprint_json: unknown;
+  readonly deslop_report_json: unknown;
 }
 
 interface WorkflowTotalsRow extends QueryResultRow {
@@ -886,6 +991,34 @@ function parseMode(value: string): WorkflowMode {
   return parsed.data;
 }
 
+/** 工作流模板兜底：未知 / 缺失（旧批次未落列）一律降级为 `standard`。 */
+function parseTemplate(value: unknown): WorkflowTemplate {
+  const parsed = workflowTemplateSchema.safeParse(value);
+  return parsed.success ? parsed.data : 'standard';
+}
+
+/**
+ * 章节蓝图归一化：脏数据（非对象 / 契约不满足）安全降级为 `null`。
+ * 蓝图只是「成文骨架增强」，绝不允许因单条脏数据阻断整批运行。
+ */
+function parseChapterBlueprint(value: unknown): ChapterBlueprint | null {
+  const raw = parseJsonColumn(value);
+  if (raw === null) {
+    return null;
+  }
+  const parsed = chapterBlueprintSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+/** 去 AI 味报告归一化：脏数据安全降级为 `null`（不影响正文与账本）。 */
+function parseDeslopReport(value: unknown): WorkflowDeslopReport | null {
+  const raw = parseJsonColumn(value);
+  if (raw === null) {
+    return null;
+  }
+  const parsed = workflowDeslopReportSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
 
 /* -------------------------------------------------------------------------- */
 /*                                 生产实现                                    */
@@ -1029,6 +1162,12 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
           toNonNegativeInt(data.outputTokens),
           toFiniteNumber(data.estimatedCostUsd),
           data.backupRevisionId,
+          data.blueprint === undefined || data.blueprint === null
+            ? null
+            : JSON.stringify(data.blueprint),
+          data.deslopReport === undefined || data.deslopReport === null
+            ? null
+            : JSON.stringify(data.deslopReport),
         ]);
         const result = await client.query<WorkflowTotalsRow>(RECOUNT_RUN_SQL, [
           runId,
@@ -1042,6 +1181,42 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
         }
         return mapTotals(row);
       });
+    },
+
+    async markStepBlueprintReady(
+      runId: string,
+      stepId: string,
+      data: StepBlueprintReadyData,
+    ): Promise<WorkflowRunTotalsSnapshot> {
+      return inTransaction(async (client) => {
+        await client.query(MARK_STEP_BLUEPRINT_READY_SQL, [
+          stepId,
+          JSON.stringify(data.blueprint),
+          toNonNegativeInt(data.inputTokens),
+          toNonNegativeInt(data.outputTokens),
+          toFiniteNumber(data.estimatedCostUsd),
+        ]);
+        const result = await client.query<WorkflowTotalsRow>(RECOUNT_RUN_SQL, [
+          runId,
+          toFiniteNumber(data.estimatedCostUsd),
+          toNonNegativeInt(data.inputTokens),
+          toNonNegativeInt(data.outputTokens),
+        ]);
+        const row = result.rows[0];
+        if (!row) {
+          throw new WorkerJobError('批量流水线批次不存在。', 'WORKFLOW_RUN_NOT_FOUND');
+        }
+        return mapTotals(row);
+      });
+    },
+
+    async markRunAwaitingApproval(runId: string): Promise<WorkflowRunTotalsSnapshot> {
+      const result = await pool.query<WorkflowTotalsRow>(MARK_RUN_AWAITING_APPROVAL_SQL, [runId]);
+      const row = result.rows[0];
+      if (!row) {
+        throw new WorkerJobError('批量流水线批次不存在。', 'WORKFLOW_RUN_NOT_FOUND');
+      }
+      return mapTotals(row);
     },
 
     async markStepFailed(
@@ -1088,12 +1263,22 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
     async loadChapterContextData(
       bookId: string,
       chapterId: string,
+      options?: ChapterContextLoadOptions,
     ): Promise<ChapterContextData> {
       const bookResult = await pool.query<BookRow>(SELECT_BOOK_SQL, [bookId]);
       const bookRow = bookResult.rows[0];
       if (!bookRow) {
         throw new WorkerJobError('批量流水线目标书籍不存在或已删除。', 'BOOK_NOT_FOUND');
       }
+
+      // 批次显式指定的参考蓝图优先；否则回退作品默认绑定（不额外查一次库）。
+      const explicitBlueprintId = options?.referenceBlueprintId?.trim() ?? '';
+      const blueprintQuery =
+        explicitBlueprintId.length > 0
+          ? pool.query<ReferenceBlueprintRow>(SELECT_REFERENCE_BLUEPRINT_BY_ID_SQL, [
+              explicitBlueprintId,
+            ])
+          : pool.query<ReferenceBlueprintRow>(SELECT_BOOK_REFERENCE_BLUEPRINT_SQL, [bookId]);
 
       const [outlineResult, cardResult, volumeResult, chapterResult, summaryResult, blueprintResult] =
         await Promise.all([
@@ -1102,7 +1287,7 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
           pool.query<VolumeRow>(SELECT_VOLUMES_SQL, [bookId]),
           pool.query<ChapterRow>(SELECT_CHAPTERS_SQL, [bookId]),
           pool.query<SummaryRow>(SELECT_SUMMARIES_SQL, [bookId]),
-          pool.query<ReferenceBlueprintRow>(SELECT_BOOK_REFERENCE_BLUEPRINT_SQL, [bookId]),
+          blueprintQuery,
         ]);
 
       const referenceBlueprint = parseReferenceBlueprint(blueprintResult.rows[0]);
@@ -1318,6 +1503,9 @@ function mapRun(row: WorkflowRunRow): WorkflowRunSnapshot {
     mode: parseMode(row.mode),
     status: parseRunStatus(row.status),
     config: parseRunConfig(row.config_json),
+    template: parseTemplate(row.template),
+    blueprintApproved: row.blueprint_approved === true,
+    approvedAt: toIsoString(row.approved_at),
     totalSteps: toNonNegativeInt(row.total_steps),
     completedSteps: toNonNegativeInt(row.completed_steps),
     failedSteps: toNonNegativeInt(row.failed_steps),
@@ -1347,6 +1535,8 @@ function mapStep(row: WorkflowStepRow): WorkflowStepSnapshot {
     reworkCount: toNonNegativeInt(row.rework_count),
     criticScore: toNullableNumber(row.critic_score),
     backupRevisionId: row.backup_revision_id,
+    blueprint: parseChapterBlueprint(row.blueprint_json),
+    deslopReport: parseDeslopReport(row.deslop_report_json),
   };
 }
 
