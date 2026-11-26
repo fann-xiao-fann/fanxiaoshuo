@@ -43,8 +43,13 @@ const MAX_RECENT_SUMMARY_COUNT = 8;
 /** 前情摘要单条纳入正文的字数上限。 */
 const MAX_RECENT_SUMMARY_CHARS = 400;
 
-/** 取文本尾部指定字数。 */
-function tailOf(text: string, maxChars: number): string {
+/**
+ * 取文本尾部指定字数。
+ *
+ * 对外导出：Change 7 的分段起草与衔接精修提示词（`prompts/workflow-templates.ts`）
+ * 复用同一份尾部截断口径，保证「上一章衔接」与「上一拍衔接」的字数预算一致。
+ */
+export function tailOf(text: string, maxChars: number): string {
   const chars = Array.from(text);
   if (chars.length <= maxChars) return text;
   return chars.slice(chars.length - maxChars).join('');
@@ -58,7 +63,7 @@ function headOf(text: string, maxChars: number): string {
 }
 
 /** 渲染全书总大纲四个字段（全空时返回占位说明）。 */
-function renderBookOutline(outline: ContextBookOutlineInput | null | undefined): string {
+export function renderBookOutline(outline: ContextBookOutlineInput | null | undefined): string {
   if (!outline) return '（未提供全书总大纲）';
 
   const fields: readonly (readonly [string, string])[] = [
@@ -77,7 +82,7 @@ function renderBookOutline(outline: ContextBookOutlineInput | null | undefined):
 }
 
 /** 渲染设定卡摘要列表（无卡片时返回占位说明）。 */
-function renderCardDigest(cards: readonly ContextKnowledgeCardInput[] | undefined): string {
+export function renderCardDigest(cards: readonly ContextKnowledgeCardInput[] | undefined): string {
   const entries = (cards ?? []).slice(0, MAX_CARD_DIGEST_COUNT);
   if (entries.length === 0) return '（暂无设定卡）';
 
@@ -92,7 +97,7 @@ function renderCardDigest(cards: readonly ContextKnowledgeCardInput[] | undefine
 }
 
 /** 渲染前序章节摘要（按时间顺序从旧到新，无摘要时返回占位说明）。 */
-function renderRecentSummaries(
+export function renderRecentSummaries(
   summaries: readonly ContextRecentSummaryInput[] | undefined,
 ): string {
   const entries = (summaries ?? []).slice(-MAX_RECENT_SUMMARY_COUNT);
@@ -113,7 +118,7 @@ function renderRecentSummaries(
 }
 
 /** 渲染上一章结尾片段（无上一章时返回占位说明）。 */
-function renderPrevChapterTail(prevChapter: ContextPrevChapterInput | null | undefined): string {
+export function renderPrevChapterTail(prevChapter: ContextPrevChapterInput | null | undefined): string {
   const body = prevChapter?.contentText?.trim() ?? '';
   if (!prevChapter || !body) return '（无上一章内容）';
   const title = prevChapter.title.trim() || '未命名章节';
@@ -232,13 +237,17 @@ export function buildChapterOutlinePrompts(
 /** Markdown 代码块（可带语言标记）。 */
 const CODE_FENCE_PATTERN = /```[A-Za-z]*[ \t]*\r?\n?([\s\S]*?)```/g;
 
-/** 去掉 ```json ... ``` / ``` ... ``` 包裹，保留内部内容。 */
-function stripCodeFences(rawText: string): string {
+/**
+ * 去掉 ```json ... ``` / ``` ... ``` 包裹，保留内部内容。
+ *
+ * 对外导出：结构化章节蓝图解析（`parseStructuredBlueprint`）复用同一份代码块剥离逻辑。
+ */
+export function stripCodeFences(rawText: string): string {
   return rawText.replace(CODE_FENCE_PATTERN, (_match, inner: string) => inner);
 }
 
 /** 安全 `JSON.parse`：任何异常都返回 `undefined`。 */
-function tryParseJson(candidate: string): unknown {
+export function tryParseJson(candidate: string): unknown {
   const trimmed = candidate.trim();
   if (!trimmed) return undefined;
   try {
@@ -249,7 +258,7 @@ function tryParseJson(candidate: string): unknown {
 }
 
 /** 提取首个 `{` 到最后一个 `}` 之间的子串（应对模型夹杂说明文本）。 */
-function extractJsonObjectCandidate(text: string): string | null {
+export function extractJsonObjectCandidate(text: string): string | null {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) return null;

@@ -23,6 +23,7 @@ export * from './context/context-assembler.js';
 
 export * from './prompts/chapter-writer.js';
 export * from './prompts/batch-workflow.js';
+export * from './prompts/workflow-templates.js';
 export * from './prompts/deconstruct.js';
 export * from './prompts/toolbox.js';
 
@@ -42,6 +43,7 @@ export type {
   BatchChapterWorkflowInput,
   BatchChapterWorkflowModels,
   BatchChapterWorkflowOutput,
+  BatchChapterWorkflowPhase,
   BatchChapterWorkflowResult,
   BatchChapterWorkflowStageMeta,
   WorkflowRoleModelInput,
