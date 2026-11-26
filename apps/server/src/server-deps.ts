@@ -11,6 +11,7 @@ import type {
   KnowledgeCardRepository,
   ModelRepository,
   ProviderRepository,
+  ReferenceLibraryRepository,
   ToolboxRunRepository,
   UsageLogRepository,
   VolumeRepository,
@@ -61,6 +62,8 @@ export interface ServerDependencies {
   readonly workflowRuns: WorkflowRunRepository;
   /** 创作工具盒运行历史仓储（追加 / 回看 / 筛选 / 删除，含脱敏错误留痕） */
   readonly toolboxRuns: ToolboxRunRepository;
+  /** 参考书库仓储（参考书 / 样章 / 拆书蓝图 / 作品 ↔ 蓝图绑定） */
+  readonly referenceLibrary: ReferenceLibraryRepository;
   /** BullMQ `novel-workflows` 队列 Producer（载荷仅 `{ runId }`） */
   readonly workflowQueue: WorkflowQueue;
   /** Redis `workflowEvents` Pub/Sub 总线（Worker 广播与 SSE 转发共用） */

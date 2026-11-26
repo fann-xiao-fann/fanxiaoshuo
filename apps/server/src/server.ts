@@ -11,6 +11,7 @@ import { registerChapterAiRoutes } from './routes/chapter-ai.js';
 import { registerChapterRevisionRoutes } from './routes/chapter-revisions.js';
 import { registerChapterRoutes } from './routes/chapters.js';
 import { registerHealthRoutes } from './routes/health.js';
+import { registerLibraryRoutes } from './routes/library.js';
 import { registerModelRoutes } from './routes/models.js';
 import { registerProviderRoutes } from './routes/providers.js';
 import { registerRuntimeRoutes } from './routes/runtime.js';
@@ -109,6 +110,9 @@ export async function buildServer(deps: ServerDependencies): Promise<FastifyInst
 
   // Change 5：创作工具盒（工具目录 / 同步执行 / 历史 / 一键回写 Book Bible）
   registerToolboxRoutes(app, deps);
+
+  // Change 6：参考书库（导入 / 筛选 / AI 拆书蓝图 / 作品绑定）
+  registerLibraryRoutes(app, deps);
 
   return app;
 }

@@ -35,6 +35,7 @@ import type {
   ChapterRevisionRepository,
   ChapterSummaryRepository,
   KnowledgeCardRepository,
+  ReferenceLibraryRepository,
   ToolboxRunRepository,
   VolumeRepository,
   WorkflowRunRepository,
@@ -51,6 +52,10 @@ import {
   createInMemoryToolboxRunRepository,
   type InMemoryToolboxState,
 } from './in-memory-toolbox.js';
+import {
+  createInMemoryReferenceLibraryRepository,
+  type InMemoryLibraryState,
+} from './in-memory-library.js';
 
 /** 测试主密钥（32 字节 hex，仅为测试固定值）。 */
 export const TEST_ENCRYPTION_KEY = 'a'.repeat(64);
@@ -74,6 +79,8 @@ export interface InMemoryStore {
   readonly workflowRuns: WorkflowRunRepository;
   /** 创作工具盒运行历史仓储（Change 5） */
   readonly toolboxRuns: ToolboxRunRepository;
+  /** 参考书库仓储（Change 6） */
+  readonly referenceLibrary: ReferenceLibraryRepository;
   /** 服务端与内存仓储共用的时钟（测试可通过 `clock` 选项注入可控时间）。 */
   readonly clock: () => Date;
   readonly state: {
@@ -94,6 +101,10 @@ export interface InMemoryStore {
     readonly workflowRuns: InMemoryWorkflowState['runs'];
     readonly workflowSteps: InMemoryWorkflowState['steps'];
     readonly toolboxRuns: InMemoryToolboxState['runs'];
+    readonly referenceBooks: InMemoryLibraryState['books'];
+    readonly referenceChapters: InMemoryLibraryState['chapters'];
+    readonly referenceBlueprints: InMemoryLibraryState['blueprints'];
+    readonly referenceBindings: InMemoryLibraryState['bindings'];
   };
 }
 
@@ -122,6 +133,7 @@ export function createInMemoryStore(options: { now?: () => Date } = {}): InMemor
     resolveBookTitle: (bookId) => bookRepositories.state.books.get(bookId)?.title ?? null,
   });
   const toolboxRepositories = createInMemoryToolboxRunRepository({ now });
+  const libraryRepositories = createInMemoryReferenceLibraryRepository({ now });
 
   const providerRepository: ProviderRepository = {
     async list() {
@@ -342,6 +354,7 @@ export function createInMemoryStore(options: { now?: () => Date } = {}): InMemor
     chapterSummaries: bookBibleRepositories.chapterSummaries,
     workflowRuns: workflowRepositories.workflowRuns,
     toolboxRuns: toolboxRepositories.toolboxRuns,
+    referenceLibrary: libraryRepositories.referenceLibrary,
     clock: now,
     state: {
       providers: providerMap,
@@ -358,6 +371,10 @@ export function createInMemoryStore(options: { now?: () => Date } = {}): InMemor
       workflowRuns: workflowRepositories.state.runs,
       workflowSteps: workflowRepositories.state.steps,
       toolboxRuns: toolboxRepositories.state.runs,
+      referenceBooks: libraryRepositories.state.books,
+      referenceChapters: libraryRepositories.state.chapters,
+      referenceBlueprints: libraryRepositories.state.blueprints,
+      referenceBindings: libraryRepositories.state.bindings,
     },
   };
 }
@@ -509,6 +526,7 @@ export async function createTestServer(options: TestServerOptions = {}): Promise
     chapterSummaries: store.chapterSummaries,
     workflowRuns: store.workflowRuns,
     toolboxRuns: store.toolboxRuns,
+    referenceLibrary: store.referenceLibrary,
     workflowQueue,
     workflowEventBus,
     gateway: options.gateway ?? new ModelGateway(),

@@ -16,6 +16,11 @@ import {
   modelSummarySchema,
   providerDtoSchema,
   providerSummarySchema,
+  referenceBlueprintDtoSchema,
+  referenceBookDetailSchema,
+  referenceBookSummarySchema,
+  referenceChapterDetailSchema,
+  referenceChapterSummarySchema,
   toolboxRunDetailSchema,
   toolboxRunSummarySchema,
   usageLogDtoSchema,
@@ -38,6 +43,11 @@ import {
   type ModelSummary,
   type ProviderDto,
   type ProviderSummary,
+  type ReferenceBlueprintDto,
+  type ReferenceBookDetail,
+  type ReferenceBookSummary,
+  type ReferenceChapterDetail,
+  type ReferenceChapterSummary,
   type ToolboxRunDetail,
   type ToolboxRunSummary,
   type UsageLogDto,
@@ -58,6 +68,10 @@ import type {
   KnowledgeCardRecord,
   ModelRecord,
   ProviderRecord,
+  ReferenceBlueprintRecord,
+  ReferenceBookRecord,
+  ReferenceChapterMetaRecord,
+  ReferenceChapterRecord,
   ToolboxRunRecord,
   UsageLogRecord,
   VolumeAggregateRecord,
@@ -446,5 +460,84 @@ export function toToolboxRunDetailDto(record: ToolboxRunRecord): ToolboxRunDetai
     ...toToolboxRunSummaryDto(record),
     inputs: record.inputs,
     output: record.output,
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/*        Change 6：参考书库 / 样章 / 拆书蓝图 / 作品 ↔ 蓝图绑定 DTO        */
+/* -------------------------------------------------------------------------- */
+
+/** 参考书样章目录项 → DTO（不含正文）。 */
+export function toReferenceChapterSummaryDto(
+  record: ReferenceChapterMetaRecord,
+): ReferenceChapterSummary {
+  return referenceChapterSummarySchema.parse({
+    id: record.id,
+    referenceBookId: record.referenceBookId,
+    chapterIndex: record.chapterIndex,
+    title: record.title,
+    wordCount: record.wordCount,
+    createdAt: record.createdAt.toISOString(),
+  });
+}
+
+/** 参考书样章完整记录 → 详情 DTO（含正文）。 */
+export function toReferenceChapterDetailDto(record: ReferenceChapterRecord): ReferenceChapterDetail {
+  return referenceChapterDetailSchema.parse({
+    ...toReferenceChapterSummaryDto(record),
+    contentText: record.contentText,
+  });
+}
+
+/** 参考书领域记录 → 摘要 DTO。 */
+export function toReferenceBookSummaryDto(record: ReferenceBookRecord): ReferenceBookSummary {
+  return referenceBookSummarySchema.parse({
+    id: record.id,
+    title: record.title,
+    author: record.author,
+    platform: record.platform,
+    genre: record.genre,
+    tags: record.tags,
+    synopsis: record.synopsis,
+    sourceType: record.sourceType,
+    metrics: record.metrics,
+    chapterCount: record.chapterCount,
+    totalWordCount: record.totalWordCount,
+    hasBlueprint: record.hasBlueprint,
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
+  });
+}
+
+/** 拆书蓝图领域记录 → DTO。 */
+export function toReferenceBlueprintDto(record: ReferenceBlueprintRecord): ReferenceBlueprintDto {
+  return referenceBlueprintDtoSchema.parse({
+    id: record.id,
+    referenceBookId: record.referenceBookId,
+    title: record.title,
+    platformFlavor: record.platformFlavor,
+    genre: record.genre,
+    summary: record.summary,
+    blueprint: record.blueprint,
+    analyzedChapters: record.analyzedChapters,
+    modelRef: record.modelRef,
+    inputTokens: record.inputTokens,
+    outputTokens: record.outputTokens,
+    estimatedCostUsd: record.estimatedCostUsd,
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
+  });
+}
+
+/** 参考书详情 DTO（摘要 + 样章目录 + 由本书拆出的蓝图，均不含正文）。 */
+export function toReferenceBookDetailDto(
+  record: ReferenceBookRecord,
+  chapters: readonly ReferenceChapterMetaRecord[],
+  blueprints: readonly ReferenceBlueprintRecord[],
+): ReferenceBookDetail {
+  return referenceBookDetailSchema.parse({
+    ...toReferenceBookSummaryDto(record),
+    chapters: chapters.map(toReferenceChapterSummaryDto),
+    blueprints: blueprints.map(toReferenceBlueprintDto),
   });
 }
