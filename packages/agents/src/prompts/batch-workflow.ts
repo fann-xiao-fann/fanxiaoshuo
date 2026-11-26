@@ -5,6 +5,10 @@ import type {
   ContextRecentSummaryInput,
 } from '../context/context-assembler.js';
 import type { ContextKnowledgeCardInput } from '../context/card-recall.js';
+import {
+  formatReferenceBlueprintSection,
+  type ContextReferenceBlueprintInput,
+} from '../context/reference-blueprint.js';
 import { buildRoleSystemPrompt } from '../runtime/roles.js';
 
 /**
@@ -130,6 +134,8 @@ export interface ChapterOutlinePromptInput {
   /** 前序章节摘要，按时间顺序从旧到新 */
   readonly recentSummaries?: readonly ContextRecentSummaryInput[];
   readonly prevChapter?: ContextPrevChapterInput | null;
+  /** 作品已绑定的参考拆书蓝图（可选，省略时提示词与既有实现 100% 一致） */
+  readonly referenceBlueprint?: ContextReferenceBlueprintInput | null;
   readonly chapterTitle: string;
   /** 章节已有的细纲（作为细化基础，不得推翻既有事实） */
   readonly existingOutline?: string | null;
@@ -204,6 +210,14 @@ export function buildChapterOutlinePrompts(
   const instruction = input.instruction?.trim();
   if (instruction) {
     promptLines.push('', '【用户补充指令（优先级最高，需在不违背总大纲的前提下落实）】', instruction);
+  }
+
+  if (input.referenceBlueprint) {
+    promptLines.push(
+      '',
+      '【参考拆书蓝图（只借鉴节奏曲线、钩子密度与文风规律，严禁照搬原著人名、专有名词与桥段）】',
+      formatReferenceBlueprintSection(input.referenceBlueprint),
+    );
   }
 
   promptLines.push('', '请输出本章细纲。');

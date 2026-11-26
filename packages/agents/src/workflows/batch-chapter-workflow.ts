@@ -17,6 +17,7 @@ import {
   type ContextRecentSummaryInput,
 } from '../context/context-assembler.js';
 import type { ContextKnowledgeCardInput } from '../context/card-recall.js';
+import type { ContextReferenceBlueprintInput } from '../context/reference-blueprint.js';
 import { isModelGatewayError, ModelGatewayError } from '../gateway/errors.js';
 import type { ModelGateway } from '../gateway/model-gateway.js';
 import type { BudgetContext, ResolvedModelConfig } from '../gateway/types.js';
@@ -91,6 +92,11 @@ export interface BatchChapterWorkflowInput {
   readonly mode: WorkflowMode;
   readonly book: ContextBookInfo;
   readonly bookOutline?: ContextBookOutlineInput | null;
+  /**
+   * 作品已绑定的参考拆书蓝图（可选，省略 / `null` 时行为与既有流水线 100% 一致）。
+   * 会同时注入 `showrunner` 拆细纲与 `writer` 成文 / 返工上下文。
+   */
+  readonly referenceBlueprint?: ContextReferenceBlueprintInput | null;
   readonly cards?: readonly ContextKnowledgeCardInput[];
   readonly recentSummaries?: readonly ContextRecentSummaryInput[];
   readonly prevChapter?: ContextPrevChapterInput | null;
@@ -391,6 +397,7 @@ export function createBatchChapterWorkflow(
           bookTitle: input.book.title,
           ...(input.book.genre === undefined ? {} : { genre: input.book.genre }),
           bookOutline: input.bookOutline ?? null,
+          referenceBlueprint: input.referenceBlueprint ?? null,
           cards: input.cards ?? [],
           recentSummaries: input.recentSummaries ?? [],
           prevChapter: input.prevChapter ?? null,
@@ -428,6 +435,7 @@ export function createBatchChapterWorkflow(
         const assembled = assembleChapterContext({
           book: input.book,
           outline: input.bookOutline ?? null,
+          referenceBlueprint: input.referenceBlueprint ?? null,
           cards: input.cards ?? [],
           recentSummaries: input.recentSummaries ?? [],
           prevChapter: input.prevChapter ?? null,
