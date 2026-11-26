@@ -2,7 +2,7 @@
 
 面向内部批量网文创作的 **AI 工作台**：用一组分工明确的写书 Agent 串起「立项起盘 → 设定集维护 → 拆细纲 → 逐章成文 → 审稿返工 → 校审导出」流水线，并提供模型配置、Token/费用计量与基础设施健康诊断。
 
-> 本仓库为 **pnpm + TypeScript（strict）Monorepo**。现已完整交付 **Change 1–5 全部五大工作台模块（零占位页）**：**Change 1**（工作区骨架 / 契约 / 模型配置中心 / 运行期底座 / 工作台外壳）、**Change 2**（书架书库、卷章目录树、TipTap 长文编辑器、历史快照与安全回滚、整本导出 TXT/MD）、**Change 3**（Book Bible 设定记忆层、预算感知上下文组装、编辑器内流式 AI 写作与原子 AI 快照留底应用）、**Change 4**（多 Agent 批量写书流水线引擎、审稿返工闭环、预算熔断与 `/workflows` 实时控制台）与 **Change 5**（Schema 驱动创作工具盒 `/toolbox`：6 大单点创作工具、作品上下文注入、持久化历史、一键沉淀 Book Bible 设定卡/总大纲与全站体验打磨）。
+> 本仓库为 **pnpm + TypeScript（strict）Monorepo**。现已完整交付 **Change 1–6 全部六大工作台模块（零占位页）**：**Change 1**（工作区骨架 / 契约 / 模型配置中心 / 运行期底座 / 工作台外壳）、**Change 2**（书架书库、卷章目录树、TipTap 长文编辑器、历史快照与安全回滚、整本导出 TXT/MD）、**Change 3**（Book Bible 设定记忆层、预算感知上下文组装、编辑器内流式 AI 写作与原子 AI 快照留底应用）、**Change 4**（多 Agent 批量写书流水线引擎、审稿返工闭环、预算熔断与 `/workflows` 实时控制台）、**Change 5**（Schema 驱动创作工具盒 `/toolbox`：6 大单点创作工具、作品上下文注入、持久化历史、一键沉淀设定卡/总大纲）与 **Change 6**（合规参考书库与 AI 拆书中心 `/library`：本地 TXT·MD·EPUB 智能拆章、番茄/起点风向书单 CSV·JSON 导入、AI 拆书生成黄金三章与文风 DNA 蓝图、绑定作品后自动注入章内 AI 写作与批量流水线）。
 
 ---
 
@@ -26,7 +26,7 @@ fanxiaoshuo/
 ├─ packages/agents/   # 统一 LLM 网关（计量/费用/脱敏）+ Mastra 运行时与角色定义
 ├─ apps/server/       # Fastify REST/SSE API、Drizzle Schema 与迁移
 ├─ apps/worker/       # BullMQ Worker（冒烟任务 + novel-workflows 批量流水线）、心跳上报与事件广播
-├─ apps/web/          # Vue 3 工作台 UI（书架 / 卷章树 / TipTap 编辑器 / 批量流水线 / 创作工具盒 / 模型配置 / 用量与状态）
+├─ apps/web/          # Vue 3 工作台 UI（书架 / 参考书库 / 卷章树 / TipTap 编辑器 / 批量流水线 / 创作工具盒 / 模型配置 / 用量与状态）
 ├─ infra/             # docker-compose.yml、init-db.sql
 └─ openspec/          # 规格（specs）与进行中变更（changes）
 ```
@@ -86,7 +86,7 @@ pnpm env:init
 # 2）启动 PostgreSQL(pgvector) + Redis 容器
 pnpm docker:up
 
-# 3）执行数据库迁移（创建全部 14 张核心表，含 pgvector 向量列、批量流水线表与创作工具盒表；可重复执行，幂等）
+# 3）执行数据库迁移（创建全部 18 张核心表，含 pgvector 向量列、批量流水线、创作工具盒与参考书库/拆书蓝图表；可重复执行，幂等）
 pnpm db:migrate
 
 # 4）同时启动 server + worker + web 开发进程
@@ -97,7 +97,7 @@ pnpm dev
 
 | 服务 | 地址 |
 |---|---|
-| 工作台前端 | http://127.0.0.1:5173 （书架：`/books`；写作工作区：`/books/:bookId/:chapterId?`；批量流水线：`/workflows`；创作工具盒：`/toolbox`；模型配置：`/models`；用量与状态：`/runtime`） |
+| 工作台前端 | http://127.0.0.1:5173 （书架：`/books`；参考书库：`/library`；写作工作区：`/books/:bookId/:chapterId?`；批量流水线：`/workflows`；创作工具盒：`/toolbox`；模型配置：`/models`；用量与状态：`/runtime`） |
 | Fastify API | http://127.0.0.1:3001 |
 | 健康检查 | http://127.0.0.1:3001/api/v1/health |
 | 用量日志 | http://127.0.0.1:3001/api/v1/usage-logs |
@@ -115,6 +115,7 @@ pnpm dev
 5. 打开 `/books` 新建作品 → 进入 `/books/:bookId` 建卷建章 → 在右侧「设定集」维护全书总大纲与 6 类设定卡、在「本章记忆」编写细纲或调用 `lorekeeper` 一键提炼摘要 → 在「AI 写作」预览 Token 预算并发起续写/扩写/改写/润色流式生成，确认后自动留底 `ai` 快照写回正文 → 随时在历史版本一键回滚或「导出」整本 TXT / Markdown。
 6. 打开 `/workflows` 点击「新建批量批次」→ 选择目标作品与章节（或按卷自动建章）、运行模式（`outline_only` / `write_chapters` / `full_pipeline`）、审稿与最大返工轮次、摘要提取与 `maxCostUsd` 费用熔断上限 → 实时观察逐章阶段流转、审稿得分与费用表盘；支持随时暂停、上调预算断点续跑、取消、单步重试，并一键跳回对应章节编辑器审阅。
 7. 打开 `/toolbox`（或在写作工作区「设定集」面板点击「工具盒生成」携带当前书籍上下文直达）→ 选择书名简介、人物卡、世界观势力、金手指、剧情钩子或片段质检 6 大内置工具，`Ctrl/Cmd+Enter` 一键生成结构化卡片，直接「存为设定卡」或「写入全书大纲」，并在「创作历史」随时回看与清理。
+8. 打开 `/library`（合规参考书库与拆书中心）→ 导入自有/公版 TXT·MD（自动 UTF-8/GB18030 解码与中文章节切分）、标准 EPUB 或番茄/起点风向书单 CSV/JSON → 一键「AI 拆书」提炼黄金三章节奏图谱与文风 DNA 蓝图（严禁照搬原著人名与桥段）→ 在蓝图库在线精调指令并一键「应用到作品」，章内 AI 写作与后台批量流水线均会自动吸收该蓝图的节奏与文风约束。
 
 ---
 
@@ -248,6 +249,21 @@ pnpm --filter @fanxiaoshuo/web run typecheck
 | DELETE | `/toolbox/runs/:runId` | 删除历史记录（204，不影响已回写的设定卡与全书总大纲） |
 | POST | `/toolbox/runs/:runId/apply-card` | 将指定结果条目一键存为目标作品的 Book Bible 设定卡（支持自定义分类、标题与置顶） |
 | POST | `/toolbox/runs/:runId/apply-outline` | 将指定结果条目一键追加或替换写入目标作品全书总大纲的指定字段（保留其余 3 字段） |
+
+### 合规参考书库与 AI 拆书蓝图（Change 6）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/library/books` | 参考书库分页筛选（`platform` / `genre` / `q` / `hasBlueprint`）与手工录入参考书 |
+| POST | `/library/books/import-text` | 导入本地 TXT / Markdown（支持 UTF-8 / GB18030 自动解码与中文章节智能切分，最高 4MB） |
+| POST | `/library/books/import-epub` | 零依赖解析标准 EPUB 文件（ZIP + OPF + XHTML 提取书名、作者与有序纯文本章节） |
+| POST | `/library/books/import-catalog` | 批量导入番茄/起点等平台市场书单（支持 RFC 4180 CSV 或 JSON，单批最多 100 条） |
+| GET/DELETE | `/library/books/:refBookId` | 参考书详情（样章目录 + 关联蓝图，不含正文）；删除参考书保留已生成的拆书蓝图（`referenceBookId` 置 null） |
+| GET | `/library/books/:refBookId/chapters/:chapterId` | 按需懒加载单章参考正文 |
+| POST | `/library/books/:refBookId/deconstruct` | 经统一网关触发 AI 拆书（默认前 3 章 + `showrunner`，落盘 `book-deconstruct` 用量）生成结构化蓝图 |
+| GET | `/library/blueprints` | 拆书蓝图库分页筛选（`platformFlavor` / `referenceBookId` / `q`） |
+| GET/PATCH/DELETE | `/library/blueprints/:blueprintId` | 蓝图详情、在线精调（标题/摘要/`promptDirective` 等）、删除（自动级联清理书籍绑定） |
+| GET/PUT | `/books/:bookId/reference-blueprint` | 查询 / 绑定或解绑当前创作作品的参考风格蓝图（绑定后自动注入章内 AI 写作与 Worker 批量流水线） |
 
 ---
 
