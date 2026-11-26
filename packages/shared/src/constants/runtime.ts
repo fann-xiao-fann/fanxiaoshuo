@@ -65,6 +65,8 @@ export const USAGE_SCENES = {
   outlinePlan: 'outline-plan',
   /** Change 5：创作工具盒（单点结构化提效工具） */
   toolboxRun: 'toolbox-run',
+  /** Change 6：AI 拆书（参考书库风格蓝图生成） */
+  bookDeconstruct: 'book-deconstruct',
 } as const;
 
 export type UsageScene = (typeof USAGE_SCENES)[keyof typeof USAGE_SCENES];
@@ -82,6 +84,7 @@ export const USAGE_SCENE_LABELS = {
   'chapter-review': '审稿质检',
   'outline-plan': '细纲规划',
   'toolbox-run': '创作工具盒',
+  'book-deconstruct': 'AI 拆书',
 } as const satisfies Record<UsageScene, string>;
 
 /** 场景展示名兜底：未知场景原样返回，避免前端渲染崩溃。 */

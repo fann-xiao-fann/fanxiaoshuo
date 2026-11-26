@@ -73,6 +73,14 @@ export const API_ERROR_CODES = {
   TOOLBOX_RUN_NOT_FOUND: 'TOOLBOX_RUN_NOT_FOUND',
   /** 创作工具盒结果条目索引越界（或运行未成功，不可回写） */
   TOOLBOX_ITEM_OUT_OF_RANGE: 'TOOLBOX_ITEM_OUT_OF_RANGE',
+  /** 参考书不存在（或已删除） */
+  REFERENCE_BOOK_NOT_FOUND: 'REFERENCE_BOOK_NOT_FOUND',
+  /** 参考书样章不存在（或不属于目标参考书） */
+  REFERENCE_CHAPTER_NOT_FOUND: 'REFERENCE_CHAPTER_NOT_FOUND',
+  /** 拆书蓝图不存在（或已删除） */
+  REFERENCE_BLUEPRINT_NOT_FOUND: 'REFERENCE_BLUEPRINT_NOT_FOUND',
+  /** 参考书导入载荷非法（编码/压缩包/CSV/空内容） */
+  REFERENCE_IMPORT_INVALID: 'REFERENCE_IMPORT_INVALID',
 } as const;
 
 export type ApiErrorCode = keyof typeof API_ERROR_CODES;
@@ -121,6 +129,10 @@ export const API_ERROR_HTTP_STATUS: Record<ApiErrorCode, number> = {
   TOOLBOX_TOOL_NOT_FOUND: 404,
   TOOLBOX_RUN_NOT_FOUND: 404,
   TOOLBOX_ITEM_OUT_OF_RANGE: 400,
+  REFERENCE_BOOK_NOT_FOUND: 404,
+  REFERENCE_CHAPTER_NOT_FOUND: 404,
+  REFERENCE_BLUEPRINT_NOT_FOUND: 404,
+  REFERENCE_IMPORT_INVALID: 400,
 };
 
 /** 字段级校验问题（由 ZodError.issues 投影而来，路径用 `.` 连接）。 */

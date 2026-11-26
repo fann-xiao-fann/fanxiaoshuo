@@ -187,3 +187,40 @@ describe('Change 5 创作工具盒专用错误码', () => {
     expect(apiErrorStatus('TOOLBOX_RUN_NOT_FOUND')).toBe(404);
   });
 });
+
+describe('Change 6 参考书库 / AI 拆书专用错误码', () => {
+  it('新增错误码字面量与值一致', () => {
+    expect(API_ERROR_CODES.REFERENCE_BOOK_NOT_FOUND).toBe('REFERENCE_BOOK_NOT_FOUND');
+    expect(API_ERROR_CODES.REFERENCE_CHAPTER_NOT_FOUND).toBe('REFERENCE_CHAPTER_NOT_FOUND');
+    expect(API_ERROR_CODES.REFERENCE_BLUEPRINT_NOT_FOUND).toBe('REFERENCE_BLUEPRINT_NOT_FOUND');
+    expect(API_ERROR_CODES.REFERENCE_IMPORT_INVALID).toBe('REFERENCE_IMPORT_INVALID');
+  });
+
+  it('新增错误码 HTTP 状态映射符合契约（404 / 400）', () => {
+    expect(API_ERROR_HTTP_STATUS.REFERENCE_BOOK_NOT_FOUND).toBe(404);
+    expect(API_ERROR_HTTP_STATUS.REFERENCE_CHAPTER_NOT_FOUND).toBe(404);
+    expect(API_ERROR_HTTP_STATUS.REFERENCE_BLUEPRINT_NOT_FOUND).toBe(404);
+    expect(API_ERROR_HTTP_STATUS.REFERENCE_IMPORT_INVALID).toBe(400);
+
+    expect(apiErrorStatus('REFERENCE_BOOK_NOT_FOUND')).toBe(404);
+    expect(apiErrorStatus('REFERENCE_CHAPTER_NOT_FOUND')).toBe(404);
+    expect(apiErrorStatus('REFERENCE_BLUEPRINT_NOT_FOUND')).toBe(404);
+    expect(apiErrorStatus('REFERENCE_IMPORT_INVALID')).toBe(400);
+  });
+
+  it('新增错误码可被统一 ApiError 响应体使用', () => {
+    for (const code of [
+      'REFERENCE_BOOK_NOT_FOUND',
+      'REFERENCE_CHAPTER_NOT_FOUND',
+      'REFERENCE_BLUEPRINT_NOT_FOUND',
+      'REFERENCE_IMPORT_INVALID',
+    ] as const) {
+      expect(apiErrorCodeSchema.safeParse(code).success).toBe(true);
+      expect(apiErrorSchema.safeParse({ code, message: '错误说明' }).success).toBe(true);
+    }
+  });
+
+  it('导入非法为 4xx（客户端可修正，不重试）', () => {
+    expect(apiErrorStatus('REFERENCE_IMPORT_INVALID')).toBeLessThan(500);
+  });
+});

@@ -152,7 +152,8 @@ function buildRunOutput(): Record<string, unknown> {
 describe('Change 5 用量场景与中文标签', () => {
   it('USAGE_SCENES 新增 toolbox-run 且与既有场景不冲突', () => {
     expect(USAGE_SCENES.toolboxRun).toBe('toolbox-run');
-    expect(new Set(Object.values(USAGE_SCENES)).size).toBe(7);
+    // Change 6 追加 book-deconstruct 后累计 8 个互不重复的场景
+    expect(new Set(Object.values(USAGE_SCENES)).size).toBe(8);
   });
 
   it('USAGE_SCENE_LABELS 与 USAGE_SCENES 的真实取值 100% 键对齐', () => {
