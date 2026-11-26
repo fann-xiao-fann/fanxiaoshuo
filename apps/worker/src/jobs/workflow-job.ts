@@ -17,6 +17,7 @@ import {
   type BatchChapterWorkflowHooks,
   type BatchChapterWorkflowInput,
   type BatchChapterWorkflowModels,
+  type BatchChapterWorkflowPhase,
   type BatchChapterWorkflowResult,
   type BatchChapterStopDecision,
   type FanXiaoshuoRuntime,
@@ -113,6 +114,13 @@ interface WorkflowRoleNeeds {
 }
 
 /**
+ * 单次任务所处的执行阶段：
+ * - `blueprint`：`blueprint_hitl` Phase A（仅生成结构化蓝图，绝不发起正文调用）；
+ * - `draft`：成文阶段（`standard` / `deconstruct_imitate` / `viral_deslop`，或已批准放行的 `blueprint_hitl`）。
+ */
+type WorkflowExecutionPhase = 'blueprint' | 'draft';
+
+/**
  * 构造 `novel-workflows` 任务处理器。
  *
  * 失败分类：
@@ -200,9 +208,13 @@ export function createWorkflowJobProcessor(
     }
 
     const run = loaded.run;
-    if (run.status === 'completed' || run.status === 'cancelled') {
-      // 断点续跑 / 重复投递兜底：终态批次绝不再推进（避免重复扣费与覆盖成果）。
-      deps.logger?.info('[worker] 批次已处于终态，任务安全结束', {
+    if (
+      run.status === 'completed' ||
+      run.status === 'cancelled' ||
+      run.status === 'awaiting_approval'
+    ) {
+      // 终态 / 审核门禁兜底：绝不再推进（避免重复扣费、覆盖成果或绕过人工审核）。
+      deps.logger?.info('[worker] 批次已处于终态或待审核门禁，任务安全结束', {
         jobId: context.jobId,
         runId,
         status: run.status,
@@ -219,11 +231,20 @@ export function createWorkflowJobProcessor(
     /** 最新批次进度基线（每步完成后由事务返回的快照刷新） */
     let progress: WorkflowRunProgress = { ...toProgress(run), status: 'running' };
 
+    /** `blueprint_hitl` 且尚未人工批准 → 本次仅跑 Phase A（全批蓝图）。 */
+    const executionPhase: WorkflowExecutionPhase =
+      run.template === 'blueprint_hitl' && !run.blueprintApproved ? 'blueprint' : 'draft';
+
     const steps = [...loaded.steps].sort((a, b) => a.stepIndex - b.stepIndex);
 
     for (const step of steps) {
       // 已完成 / 已跳过：断点续跑的核心保证——绝不重做已完成章节。
       if (step.status === 'completed' || step.status === 'skipped') {
+        continue;
+      }
+
+      // Phase A 断点续跑：已产出蓝图的章节绝不重拆（作者可能已在线编辑过）。
+      if (executionPhase === 'blueprint' && step.blueprint !== null) {
         continue;
       }
 
@@ -261,11 +282,18 @@ export function createWorkflowJobProcessor(
       }
 
       try {
-        const models = await resolveStepModels(run, deps.resolveRoleModel, apiKeys);
+        const models = await resolveStepModels(
+          run,
+          deps.resolveRoleModel,
+          apiKeys,
+          executionPhase,
+        );
         // 每章开跑前重新读取最新 Book Bible（上一章刚写入的正文与摘要必须被下一章感知）。
+        // 批次显式指定 `referenceBlueprintId` 时优先加载该蓝图，否则回退作品默认绑定。
         const chapterContext = await deps.store.loadChapterContextData(
           run.bookId,
           step.chapterId,
+          { referenceBlueprintId: run.config.referenceBlueprintId },
         );
 
         await deps.store.markStepRunning(step.id, 'idle');
@@ -293,7 +321,7 @@ export function createWorkflowJobProcessor(
         };
 
         const result = await deps.runtime.runBatchChapterWorkflow(
-          buildWorkflowInput(run, step, chapterContext, models, control),
+          buildWorkflowInput(run, step, chapterContext, models, control, executionPhase),
           hooks,
         );
 
@@ -310,6 +338,47 @@ export function createWorkflowJobProcessor(
           const totals = await deps.store.markRunPaused(runId, 'USER_PAUSED');
           await publishRunEvent(run, totals, 'workflow.paused', { pauseReason: 'USER_PAUSED' });
           return resultOf(runId, totals, processedSteps);
+        }
+
+        // Phase A：只落盘结构化蓝图与本次用量，绝不写正文、绝不进入 `completed`。
+        if (executionPhase === 'blueprint') {
+          const blueprint = result.plannedBlueprint ?? null;
+          if (blueprint === null) {
+            // 契约要求：Phase A 必产出蓝图，否则视为失败并保留已耗用量。
+            await deps.store.resetStepToPending(step.id, usageOf(result));
+            throw new WorkerJobError(
+              '章节蓝图生成失败，未产出结构化蓝图。',
+              API_ERROR_CODES.INTERNAL_ERROR,
+            );
+          }
+
+          if (result.plannedOutline !== null) {
+            await deps.store.persistChapterWorkflowOutputs({
+              bookId: run.bookId,
+              chapterId: step.chapterId,
+              plannedOutline: result.plannedOutline,
+              contentText: null,
+              outputWordCount: 0,
+              enableCritic: false,
+              extractedSummary: null,
+              mode: run.mode,
+            });
+          }
+
+          const totals = await deps.store.markStepBlueprintReady(runId, step.id, {
+            blueprint,
+            inputTokens: result.inputTokens,
+            outputTokens: result.outputTokens,
+            estimatedCostUsd: result.estimatedCostUsd,
+          });
+          processedSteps += 1;
+          progress = { ...totals, status: 'running' };
+
+          await publishStepEvent(run, progress, step, {
+            stepStatus: 'pending',
+            stepStage: 'blueprint_ready',
+          });
+          continue;
         }
 
         // 安全落盘：事务内先插 `source: 'ai'` 留底快照，再写正文与摘要。
@@ -335,6 +404,9 @@ export function createWorkflowJobProcessor(
           outputTokens: result.outputTokens,
           estimatedCostUsd: result.estimatedCostUsd,
           backupRevisionId: persisted.backupRevisionId,
+          // 保留作者已批准（可能在线修改）的蓝图：不因后续阶段丢失人工编辑成果。
+          blueprint: result.plannedBlueprint ?? step.blueprint ?? null,
+          deslopReport: result.deslopReport ?? null,
         });
         processedSteps += 1;
         progress = { ...totals, status: 'running' };
@@ -400,6 +472,19 @@ export function createWorkflowJobProcessor(
       }
     }
 
+    // Phase A 收尾：全批蓝图就绪 → 进入 `awaiting_approval` 人工审核门禁（绝不广播 completed）。
+    if (executionPhase === 'blueprint') {
+      const totals = await deps.store.markRunAwaitingApproval(runId);
+      await publishRunEvent(run, totals, 'workflow.awaiting_approval');
+      deps.logger?.info('[worker] 全批章节蓝图已就绪，等待人工审核', {
+        jobId: context.jobId,
+        runId,
+        processedSteps,
+        spentCostUsd: totals.spentCostUsd,
+      });
+      return resultOf(runId, totals, processedSteps);
+    }
+
     const totals = await deps.store.markRunFinished(runId, 'completed');
     await publishRunEvent(run, totals, 'workflow.completed');
     deps.logger?.info('[worker] 批量流水线已完成', {
@@ -430,10 +515,27 @@ export function createBullMqWorkflowJobHandler(
   };
 }
 
-/** 批次所需角色（按运行模式 + 配置快照按需裁剪）。 */
-function roleNeeds(run: WorkflowRunSnapshot): WorkflowRoleNeeds {
-  const plans = run.mode === 'outline_only' || run.mode === 'full_pipeline';
+/** 批次所需角色（按执行阶段 + 运行模式 + 配置快照按需裁剪）。 */
+function roleNeeds(run: WorkflowRunSnapshot, phase: WorkflowExecutionPhase): WorkflowRoleNeeds {
+  // Phase A：仅需 `showrunner` 拆结构化蓝图（零正文消耗）。
+  if (phase === 'blueprint') {
+    return { showrunner: true, writer: false, critic: false, lorekeeper: false };
+  }
+
   const writes = run.mode === 'write_chapters' || run.mode === 'full_pipeline';
+
+  // Phase B（`blueprint_hitl` 已批准）：严格按人工确认蓝图成文，绝不重复调用 `showrunner`
+  // （与 `POST /approve` 的角色校验保持一致，作者无需额外绑定 showrunner）。
+  if (run.template === 'blueprint_hitl') {
+    return {
+      showrunner: false,
+      writer: writes,
+      critic: writes && run.config.enableCritic,
+      lorekeeper: writes && run.config.enableSummary,
+    };
+  }
+
+  const plans = run.mode === 'outline_only' || run.mode === 'full_pipeline';
   return {
     showrunner: plans,
     writer: writes,
@@ -447,8 +549,9 @@ async function resolveStepModels(
   run: WorkflowRunSnapshot,
   resolveRoleModel: (role: AgentRole) => Promise<WorkflowRoleModelInput>,
   apiKeys: string[],
+  phase: WorkflowExecutionPhase,
 ): Promise<BatchChapterWorkflowModels> {
-  const needs = roleNeeds(run);
+  const needs = roleNeeds(run, phase);
   const models: {
     showrunner?: WorkflowRoleModelInput;
     writer?: WorkflowRoleModelInput;
@@ -476,7 +579,15 @@ function buildWorkflowInput(
   context: ChapterContextData,
   models: BatchChapterWorkflowModels,
   control: { readonly maxCostUsd: number | null; readonly spentCostUsd: number },
+  phase: WorkflowExecutionPhase,
 ): BatchChapterWorkflowInput {
+  const workflowPhase: BatchChapterWorkflowPhase =
+    phase === 'blueprint'
+      ? 'blueprint_only'
+      : run.template === 'blueprint_hitl'
+        ? 'draft_from_blueprint'
+        : 'full';
+
   return {
     runId: run.id,
     mode: run.mode,
@@ -485,7 +596,7 @@ function buildWorkflowInput(
     cards: context.cards,
     recentSummaries: context.recentSummaries,
     prevChapter: context.prevChapter,
-    // 作品绑定的拆书蓝图（未绑定为 null）：showrunner 拆细纲与 writer 成文共用同一节奏 / 文风约束。
+    // 作品绑定 / 批次显式指定的拆书蓝图（未绑定为 null）：拆细纲与成文共用同一节奏 / 文风约束。
     referenceBlueprint: context.referenceBlueprint ?? null,
     chapter: {
       id: context.chapter.id,
@@ -495,6 +606,9 @@ function buildWorkflowInput(
     },
     config: run.config,
     models,
+    // Phase A 只产蓝图；Phase B 直接采用作者确认（可能已在线修改）的蓝图，不重拆。
+    phase: workflowPhase,
+    approvedBlueprint: phase === 'draft' ? (step.blueprint ?? null) : null,
     budget: { maxCostUsd: control.maxCostUsd, spentCostUsd: control.spentCostUsd },
   };
 }

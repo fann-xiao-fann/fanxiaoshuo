@@ -5,6 +5,8 @@ import {
   workflowRunConfigSchema,
   type AgentRole,
   type ApiErrorCode,
+  type ChapterBlueprint,
+  type WorkflowDeslopReport,
   type WorkflowEvent,
   type WorkflowMode,
   type WorkflowPauseReason,
@@ -29,6 +31,7 @@ import type { WorkflowEventPublisher } from '../events/workflow-events.js';
 import type {
   ChapterContextData,
   PersistChapterOutputsInput,
+  StepBlueprintReadyData,
   StepCompletionData,
   StepFailureData,
   StepResetUsage,
@@ -98,6 +101,34 @@ const REFERENCE_BLUEPRINT_FIXTURE: ContextReferenceBlueprintInput = {
   },
 };
 
+/** 结构化章节蓝图夹具（Phase A 产出 / Phase B 作者修改后放行）。 */
+const BLUEPRINT_FIXTURE: ChapterBlueprint = {
+  chapterGoal: '交代主角困境并抛出追读悬念',
+  sceneBeats: ['主角被逼入死角', '意外底牌初现'],
+  coreConflict: '资源与尊严的双重争夺',
+  turningPoint: '底牌提前暴露',
+  foreshadowingHooks: ['神秘令牌来历'],
+  characterStates: ['主角轻伤，心态转为冷静'],
+  endingHook: '门外传来不属于活人的脚步声',
+};
+
+/** 作者在线编辑后的蓝图（转折点与章尾钩子被修改）。 */
+const EDITED_BLUEPRINT_FIXTURE: ChapterBlueprint = {
+  ...BLUEPRINT_FIXTURE,
+  turningPoint: '主角主动示弱诱敌深入',
+  endingHook: '令牌突然自行发热',
+};
+
+/** 去 AI 味前后对比报告夹具。 */
+const DESLOP_REPORT_FIXTURE: WorkflowDeslopReport = {
+  applied: true,
+  beforeClicheCount: 12,
+  afterClicheCount: 2,
+  matchedCliches: ['不由得', '眼中闪过一丝', '空气仿佛凝固'],
+  scoreBefore: 58,
+  scoreAfter: 94,
+};
+
 interface FakeRun {
   id: string;
   bookId: string;
@@ -105,6 +136,9 @@ interface FakeRun {
   mode: WorkflowMode;
   status: WorkflowRunStatus;
   config: WorkflowRunConfig;
+  template: WorkflowRunSnapshot['template'];
+  blueprintApproved: boolean;
+  approvedAt: string | null;
   totalSteps: number;
   completedSteps: number;
   failedSteps: number;
@@ -132,6 +166,8 @@ interface FakeStep {
   reworkCount: number;
   criticScore: number | null;
   backupRevisionId: string | null;
+  blueprint: ChapterBlueprint | null;
+  deslopReport: WorkflowDeslopReport | null;
 }
 
 function createRun(overrides: Partial<FakeRun> = {}): FakeRun {
@@ -142,6 +178,9 @@ function createRun(overrides: Partial<FakeRun> = {}): FakeRun {
     mode: 'full_pipeline',
     status: 'queued',
     config: DEFAULT_CONFIG,
+    template: 'standard',
+    blueprintApproved: false,
+    approvedAt: null,
     totalSteps: 2,
     completedSteps: 0,
     failedSteps: 0,
@@ -173,6 +212,8 @@ function createStep(index: number, overrides: Partial<FakeStep> = {}): FakeStep 
     reworkCount: 0,
     criticScore: null,
     backupRevisionId: null,
+    blueprint: null,
+    deslopReport: null,
     ...overrides,
   };
 }
@@ -203,7 +244,11 @@ interface FakeStoreHandle {
   readonly run: FakeRun;
   readonly steps: FakeStep[];
   readonly persistCalls: PersistChapterOutputsInput[];
-  readonly contextLoads: Array<{ bookId: string; chapterId: string }>;
+  readonly contextLoads: Array<{
+    bookId: string;
+    chapterId: string;
+    referenceBlueprintId: string | null;
+  }>;
   readonly order: string[];
 }
 
@@ -215,7 +260,11 @@ function createFakeStore(init: {
 }): FakeStoreHandle {
   const { run, steps, contexts } = init;
   const persistCalls: PersistChapterOutputsInput[] = [];
-  const contextLoads: Array<{ bookId: string; chapterId: string }> = [];
+  const contextLoads: Array<{
+    bookId: string;
+    chapterId: string;
+    referenceBlueprintId: string | null;
+  }> = [];
   const order: string[] = [];
 
   const snapshotRun = (): WorkflowRunSnapshot => ({ ...run });
@@ -330,9 +379,35 @@ function createFakeStore(init: {
       step.reworkCount = data.reworkCount;
       step.criticScore = data.criticScore;
       step.backupRevisionId = data.backupRevisionId;
+      if (data.blueprint !== undefined) step.blueprint = data.blueprint;
+      if (data.deslopReport !== undefined) step.deslopReport = data.deslopReport;
       run.spentCostUsd += data.estimatedCostUsd;
       run.totalInputTokens += data.inputTokens;
       run.totalOutputTokens += data.outputTokens;
+      recompute();
+      return totals();
+    },
+
+    async markStepBlueprintReady(
+      _runId: string,
+      stepId: string,
+      data: StepBlueprintReadyData,
+    ): Promise<WorkflowRunTotalsSnapshot> {
+      const step = findStep(stepId);
+      step.status = 'pending';
+      step.stage = 'blueprint_ready';
+      step.blueprint = data.blueprint;
+      run.spentCostUsd += data.estimatedCostUsd;
+      run.totalInputTokens += data.inputTokens;
+      run.totalOutputTokens += data.outputTokens;
+      recompute();
+      return totals();
+    },
+
+    async markRunAwaitingApproval(): Promise<WorkflowRunTotalsSnapshot> {
+      run.status = 'awaiting_approval';
+      run.pauseRequested = false;
+      run.pauseReason = null;
       recompute();
       return totals();
     },
@@ -364,9 +439,14 @@ function createFakeStore(init: {
     async loadChapterContextData(
       bookId: string,
       chapterId: string,
+      options?: { readonly referenceBlueprintId?: string | null },
     ): Promise<ChapterContextData> {
       order.push(`context:${chapterId}`);
-      contextLoads.push({ bookId, chapterId });
+      contextLoads.push({
+        bookId,
+        chapterId,
+        referenceBlueprintId: options?.referenceBlueprintId ?? null,
+      });
       const context = contexts[chapterId];
       if (!context) {
         throw new Error(`FakeStore: 未准备章节 ${chapterId} 的上下文`);
@@ -458,6 +538,8 @@ function createResult(
     inputTokens: 100,
     outputTokens: 200,
     estimatedCostUsd: 0.01,
+    plannedBlueprint: null,
+    deslopReport: null,
     ...overrides,
   };
 }
@@ -501,7 +583,6 @@ const CONTEXT = {
   maxAttempts: 1,
   data: { runId: RUN_ID },
 };
-
 /* -------------------------------------------------------------------------- */
 /*                                  测试用例                                   */
 /* -------------------------------------------------------------------------- */
@@ -988,5 +1069,270 @@ describe('createWorkflowJobProcessor', () => {
     expect(runtime.calls).toHaveLength(2);
     expect(runtime.calls[0]?.referenceBlueprint).toBeNull();
     expect(runtime.calls[1]?.referenceBlueprint).toBeNull();
+  });
+
+  it('blueprint_hitl Phase A：仅调 showrunner 生成全批蓝图、不写正文并收敛为 awaiting_approval', async () => {
+    const contexts: Record<string, ChapterContextData> = {
+      [CH1_ID]: createContext(CH1_ID, '第1章 初入江湖'),
+      [CH2_ID]: createContext(CH2_ID, '第2章 风云再起'),
+    };
+    const fake = createFakeStore({
+      run: createRun({ template: 'blueprint_hitl' }),
+      steps: [createStep(0), createStep(1)],
+      contexts,
+    });
+    const runtime = createRuntime(async (input) =>
+      createResult(input, {
+        plannedOutline: `蓝图细纲-${input.chapter.title}`,
+        plannedBlueprint: BLUEPRINT_FIXTURE,
+        contentText: null,
+        outputWordCount: 0,
+        reworkCount: 0,
+        criticReview: null,
+        extractedSummary: null,
+      }),
+    );
+    const collector = createEventCollector();
+    const { processor, resolver } = createProcessor(fake.store, runtime, collector.publishEvent);
+
+    const result = await processor(CONTEXT);
+
+    expect(result.status).toBe('awaiting_approval');
+    expect(result.processedSteps).toBe(2);
+    expect(fake.run.status).toBe('awaiting_approval');
+    // 全批只花一次 showrunner 调用，绝不解析 / 调用 writer / critic / lorekeeper
+    expect(resolver.calls).toEqual(['showrunner', 'showrunner']);
+    expect(runtime.calls).toHaveLength(2);
+    for (const call of runtime.calls) {
+      expect(call.phase).toBe('blueprint_only');
+      expect(call.approvedBlueprint).toBeNull();
+    }
+
+    // 绝不写入正文：仅落盘蓝图细纲
+    expect(fake.persistCalls).toHaveLength(2);
+    for (const call of fake.persistCalls) {
+      expect(call.contentText).toBeNull();
+      expect(call.outputWordCount).toBe(0);
+      expect(call.extractedSummary).toBeNull();
+    }
+
+    // 步骤回到 pending + blueprint_ready，蓝图已落盘等待人工审核
+    expect(fake.steps.map((step) => step.status)).toEqual(['pending', 'pending']);
+    expect(fake.steps.map((step) => step.stage)).toEqual(['blueprint_ready', 'blueprint_ready']);
+    expect(fake.steps.map((step) => step.blueprint)).toEqual([
+      BLUEPRINT_FIXTURE,
+      BLUEPRINT_FIXTURE,
+    ]);
+    expect(fake.run.spentCostUsd).toBeCloseTo(0.02, 6);
+    expect(fake.run.totalInputTokens).toBe(200);
+    expect(fake.run.totalOutputTokens).toBe(400);
+
+    const types = collector.events.map((event) => event.type);
+    expect(types[0]).toBe('workflow.running');
+    expect(types.at(-1)).toBe('workflow.awaiting_approval');
+    expect(types).not.toContain('workflow.completed');
+
+    const blueprintEvents = collector.events.filter(
+      (event) => event.type === 'workflow.step_updated' && event.stepStage === 'blueprint_ready',
+    );
+    expect(blueprintEvents).toHaveLength(2);
+    expect(blueprintEvents[0]).toMatchObject({
+      stepId: STEP1_ID,
+      chapterId: CH1_ID,
+      stepStatus: 'pending',
+      stepStage: 'blueprint_ready',
+    });
+    expect(blueprintEvents.at(-1)).toMatchObject({
+      status: 'running',
+      spentCostUsd: 0.02,
+    });
+  });
+
+  it('blueprint_hitl Phase A 断点续跑：已有蓝图的章节绝不重拆（保留作者在线编辑结果）', async () => {
+    const contexts: Record<string, ChapterContextData> = {
+      [CH1_ID]: createContext(CH1_ID, '第1章 初入江湖'),
+      [CH2_ID]: createContext(CH2_ID, '第2章 风云再起'),
+    };
+    const fake = createFakeStore({
+      run: createRun({ template: 'blueprint_hitl', status: 'running' }),
+      steps: [
+        createStep(0, { stage: 'blueprint_ready', blueprint: EDITED_BLUEPRINT_FIXTURE }),
+        createStep(1),
+      ],
+      contexts,
+    });
+    const runtime = createRuntime(async (input) =>
+      createResult(input, {
+        plannedBlueprint: BLUEPRINT_FIXTURE,
+        contentText: null,
+        outputWordCount: 0,
+        criticReview: null,
+        extractedSummary: null,
+      }),
+    );
+    const collector = createEventCollector();
+    const { processor, resolver } = createProcessor(fake.store, runtime, collector.publishEvent);
+
+    const result = await processor(CONTEXT);
+
+    // 第 1 章（已有作者修改后的蓝图）完全不被调用
+    expect(runtime.calls).toHaveLength(1);
+    expect(runtime.calls[0]?.chapter.id).toBe(CH2_ID);
+    expect(resolver.calls).toEqual(['showrunner']);
+    expect(fake.steps[0]?.blueprint).toEqual(EDITED_BLUEPRINT_FIXTURE);
+    expect(fake.steps[1]?.blueprint).toEqual(BLUEPRINT_FIXTURE);
+    expect(fake.steps.map((step) => step.stage)).toEqual(['blueprint_ready', 'blueprint_ready']);
+    expect(result.status).toBe('awaiting_approval');
+  });
+
+  it('blueprint_hitl Phase B：跳过 showrunner，按作者修改后的蓝图成文并完成批次', async () => {
+    const contexts: Record<string, ChapterContextData> = {
+      [CH1_ID]: createContext(CH1_ID, '第1章 初入江湖'),
+      [CH2_ID]: createContext(CH2_ID, '第2章 风云再起'),
+    };
+    const fake = createFakeStore({
+      run: createRun({
+        template: 'blueprint_hitl',
+        blueprintApproved: true,
+        approvedAt: '2024-01-02T00:00:00.000Z',
+      }),
+      steps: [
+        createStep(0, { stage: 'blueprint_ready', blueprint: EDITED_BLUEPRINT_FIXTURE }),
+        createStep(1, { stage: 'blueprint_ready', blueprint: EDITED_BLUEPRINT_FIXTURE }),
+      ],
+      contexts,
+    });
+    // Phase B 不应重新规划：工作流不回填 plannedBlueprint，Worker 必须保留已批准蓝图
+    const runtime = createRuntime(async (input) => createResult(input));
+    const collector = createEventCollector();
+    const { processor, resolver } = createProcessor(fake.store, runtime, collector.publishEvent);
+
+    const result = await processor(CONTEXT);
+
+    expect(result.status).toBe('completed');
+    expect(result.processedSteps).toBe(2);
+    // Phase B 不解析 showrunner（与 POST /approve 校验一致）
+    expect(resolver.calls).toEqual(['writer', 'critic', 'lorekeeper', 'writer', 'critic', 'lorekeeper']);
+    expect(runtime.calls).toHaveLength(2);
+    for (const call of runtime.calls) {
+      expect(call.phase).toBe('draft_from_blueprint');
+      expect(call.approvedBlueprint).toEqual(EDITED_BLUEPRINT_FIXTURE);
+      expect(call.models.showrunner).toBeUndefined();
+    }
+
+    // 严格按确认蓝图写正文
+    expect(fake.persistCalls).toHaveLength(2);
+    expect(fake.persistCalls[0]?.contentText).toBe('正文-第1章 初入江湖');
+    expect(fake.persistCalls[1]?.contentText).toBe('正文-第2章 风云再起');
+
+    // 作者修改后的蓝图被完整保留（绝不被 Phase B 覆盖为空）
+    expect(fake.steps.map((step) => step.status)).toEqual(['completed', 'completed']);
+    expect(fake.steps.map((step) => step.blueprint)).toEqual([
+      EDITED_BLUEPRINT_FIXTURE,
+      EDITED_BLUEPRINT_FIXTURE,
+    ]);
+    expect(collector.events.at(-1)).toMatchObject({
+      type: 'workflow.completed',
+      status: 'completed',
+      completedSteps: 2,
+    });
+  });
+
+  it('deconstruct_imitate：按 config.referenceBlueprintId 覆盖作品默认蓝图并透传分段数', async () => {
+    const explicitBlueprintId = '88888888-8888-4888-8888-888888888888';
+    const contexts: Record<string, ChapterContextData> = {
+      [CH1_ID]: createContext(CH1_ID, '第1章', {
+        referenceBlueprint: REFERENCE_BLUEPRINT_FIXTURE,
+      }),
+      [CH2_ID]: createContext(CH2_ID, '第2章', {
+        referenceBlueprint: REFERENCE_BLUEPRINT_FIXTURE,
+      }),
+    };
+    const fake = createFakeStore({
+      run: createRun({
+        config: workflowRunConfigSchema.parse({
+          template: 'deconstruct_imitate',
+          referenceBlueprintId: explicitBlueprintId,
+          segmentCount: 4,
+        }),
+      }),
+      steps: [createStep(0), createStep(1)],
+      contexts,
+    });
+    const runtime = createRuntime(async (input) => createResult(input));
+    const collector = createEventCollector();
+    const { processor } = createProcessor(fake.store, runtime, collector.publishEvent);
+
+    await processor(CONTEXT);
+
+    // 每章上下文装载都必须携带批次指定的蓝图 ID（覆盖作品默认绑定）
+    expect(fake.contextLoads).toEqual([
+      { bookId: BOOK_ID, chapterId: CH1_ID, referenceBlueprintId: explicitBlueprintId },
+      { bookId: BOOK_ID, chapterId: CH2_ID, referenceBlueprintId: explicitBlueprintId },
+    ]);
+    expect(runtime.calls).toHaveLength(2);
+    for (const call of runtime.calls) {
+      expect(call.phase).toBe('full');
+      expect(call.approvedBlueprint).toBeNull();
+      expect(call.referenceBlueprint).toEqual(REFERENCE_BLUEPRINT_FIXTURE);
+      expect(call.config.segmentCount).toBe(4);
+    }
+  });
+
+  it('viral_deslop：单章完成后将去 AI 味对比报告与蓝图一并落盘', async () => {
+    const contexts: Record<string, ChapterContextData> = {
+      [CH1_ID]: createContext(CH1_ID, '第1章'),
+    };
+    const fake = createFakeStore({
+      run: createRun({
+        config: workflowRunConfigSchema.parse({ template: 'viral_deslop', enableDeslop: true }),
+        totalSteps: 1,
+      }),
+      steps: [createStep(0)],
+      contexts,
+    });
+    const runtime = createRuntime(async (input) =>
+      createResult(input, {
+        plannedBlueprint: BLUEPRINT_FIXTURE,
+        deslopReport: DESLOP_REPORT_FIXTURE,
+      }),
+    );
+    const collector = createEventCollector();
+    const { processor } = createProcessor(fake.store, runtime, collector.publishEvent);
+
+    const result = await processor(CONTEXT);
+
+    expect(result.status).toBe('completed');
+    expect(runtime.calls[0]?.phase).toBe('full');
+    expect(fake.steps[0]?.deslopReport).toEqual(DESLOP_REPORT_FIXTURE);
+    expect(fake.steps[0]?.blueprint).toEqual(BLUEPRINT_FIXTURE);
+  });
+
+  it('批次处于 awaiting_approval 审核门禁时重复投递被安全跳过', async () => {
+    const contexts: Record<string, ChapterContextData> = {
+      [CH1_ID]: createContext(CH1_ID, '第1章'),
+      [CH2_ID]: createContext(CH2_ID, '第2章'),
+    };
+    const fake = createFakeStore({
+      run: createRun({ template: 'blueprint_hitl', status: 'awaiting_approval' }),
+      steps: [
+        createStep(0, { stage: 'blueprint_ready', blueprint: BLUEPRINT_FIXTURE }),
+        createStep(1, { stage: 'blueprint_ready', blueprint: BLUEPRINT_FIXTURE }),
+      ],
+      contexts,
+    });
+    const runtime = createRuntime(async (input) =>
+      createResult(input, { plannedBlueprint: BLUEPRINT_FIXTURE }),
+    );
+    const collector = createEventCollector();
+    const { processor } = createProcessor(fake.store, runtime, collector.publishEvent);
+
+    const result = await processor(CONTEXT);
+
+    expect(result.status).toBe('awaiting_approval');
+    expect(result.processedSteps).toBe(0);
+    expect(runtime.calls).toHaveLength(0);
+    expect(fake.persistCalls).toHaveLength(0);
+    expect(collector.events).toHaveLength(0);
   });
 });
