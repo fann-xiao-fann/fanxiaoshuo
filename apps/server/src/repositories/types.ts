@@ -6,6 +6,10 @@ import type {
   ChapterSummarySource,
   KnowledgeCardCategory,
   ProviderProtocol,
+  ReferenceBlueprintData,
+  ReferenceBookMetrics,
+  ReferencePlatform,
+  ReferenceSourceType,
   RevisionSource,
   ToolboxInputs,
   ToolboxOutput,
@@ -810,4 +814,190 @@ export interface ToolboxRunRepository {
   list(filter: ToolboxRunListFilter): Promise<ToolboxRunPage>;
   /** 删除历史记录；不存在返回 false。 */
   delete(runId: string): Promise<boolean>;
+}
+
+/* -------------------------------------------------------------------------- */
+/*            Change 6：参考书库 / 样章 / 拆书蓝图 / 作品 ↔ 蓝图绑定            */
+/* -------------------------------------------------------------------------- */
+
+/** 参考书领域记录（聚合章节数与总字数由仓储维护）。 */
+export interface ReferenceBookRecord {
+  readonly id: string;
+  readonly title: string;
+  readonly author: string;
+  readonly platform: ReferencePlatform;
+  readonly genre: string;
+  readonly tags: string[];
+  readonly synopsis: string;
+  readonly sourceType: ReferenceSourceType;
+  readonly metrics: ReferenceBookMetrics;
+  readonly chapterCount: number;
+  readonly totalWordCount: number;
+  readonly hasBlueprint: boolean;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/** 参考书样章元信息（列表 / 详情内嵌，**不含正文**）。 */
+export type ReferenceChapterMetaRecord = Omit<ReferenceChapterRecord, 'contentText'>;
+
+/** 参考书样章完整记录（含正文，单章按需阅读使用）。 */
+export interface ReferenceChapterRecord {
+  readonly id: string;
+  readonly referenceBookId: string;
+  readonly chapterIndex: number;
+  readonly title: string;
+  readonly contentText: string;
+  readonly wordCount: number;
+  readonly createdAt: Date;
+}
+
+/** 新建参考书时附带的样章（字数由仓储用 `countNovelWords` 重算）。 */
+export interface CreateReferenceChapterRecordInput {
+  readonly title: string;
+  readonly contentText: string;
+}
+
+/** 新建参考书的入参（章节目录与主表在同一次写入中完成）。 */
+export interface CreateReferenceBookRecordInput {
+  readonly title: string;
+  readonly author: string;
+  readonly platform: ReferencePlatform;
+  readonly genre: string;
+  readonly tags: readonly string[];
+  readonly synopsis: string;
+  readonly sourceType: ReferenceSourceType;
+  readonly metrics: ReferenceBookMetrics;
+  readonly chapters: readonly CreateReferenceChapterRecordInput[];
+}
+
+/** 批量书单导入条目（不携带样章，仅落主表与市场指标）。 */
+export interface CreateCatalogReferenceBookRecordInput {
+  readonly title: string;
+  readonly author: string;
+  readonly platform: ReferencePlatform;
+  readonly genre: string;
+  readonly tags: readonly string[];
+  readonly synopsis: string;
+  readonly metrics: ReferenceBookMetrics;
+}
+
+/** 参考书库列表筛选（关键字在书名 / 作者 / 标签 / 简介上模糊匹配）。 */
+export interface ReferenceBookListFilter {
+  readonly platform?: ReferencePlatform | undefined;
+  readonly genre?: string | undefined;
+  readonly q?: string | undefined;
+  readonly hasBlueprint?: boolean | undefined;
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+/** 参考书库分页结果（`updatedAt DESC`）。 */
+export interface ReferenceBookPage {
+  readonly items: readonly ReferenceBookRecord[];
+  readonly total: number;
+}
+
+/** 拆书蓝图领域记录（`blueprint` 已按共享契约归一）。 */
+export interface ReferenceBlueprintRecord {
+  readonly id: string;
+  /** 原参考书已被删除时为 `null`，蓝图独立存活并可继续被绑定 */
+  readonly referenceBookId: string | null;
+  readonly title: string;
+  readonly platformFlavor: ReferencePlatform;
+  readonly genre: string;
+  readonly summary: string;
+  readonly blueprint: ReferenceBlueprintData;
+  readonly analyzedChapters: number;
+  readonly modelRef: string | null;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/** 新建拆书蓝图入参（`hasBlueprint` 由仓储同步回写参考书）。 */
+export interface CreateReferenceBlueprintRecordInput {
+  readonly referenceBookId: string | null;
+  readonly title: string;
+  readonly platformFlavor: ReferencePlatform;
+  readonly genre: string;
+  readonly summary: string;
+  readonly blueprint: ReferenceBlueprintData;
+  readonly analyzedChapters: number;
+  readonly modelRef: string | null;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly estimatedCostUsd: number;
+}
+
+/** 拆书蓝图更新补丁（仅允许人工可编辑字段）。 */
+export type UpdateReferenceBlueprintRecordPatch = Partial<
+  Pick<ReferenceBlueprintRecord, 'title' | 'platformFlavor' | 'genre' | 'summary' | 'blueprint'>
+>;
+
+/** 拆书蓝图列表筛选（关键字在标题 / 摘要 / 题材上模糊匹配）。 */
+export interface ReferenceBlueprintListFilter {
+  readonly platformFlavor?: ReferencePlatform | undefined;
+  readonly referenceBookId?: string | undefined;
+  readonly q?: string | undefined;
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+/** 拆书蓝图分页结果（`updatedAt DESC`）。 */
+export interface ReferenceBlueprintPage {
+  readonly items: readonly ReferenceBlueprintRecord[];
+  readonly total: number;
+}
+
+/** 作品 ↔ 拆书蓝图绑定记录。 */
+export interface BookReferenceBindingRecord {
+  readonly bookId: string;
+  readonly blueprintId: string;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/**
+ * 参考书库仓储（参考书 / 样章 / 拆书蓝图 / 作品绑定）。
+ *
+ * 关键语义约定（Drizzle 与内存实现必须逐条对齐）：
+ * - 删除参考书：级联清理样章，已生成的蓝图保留且 `referenceBookId` 置为 `null`；
+ * - 删除蓝图：级联清理作品绑定，并重算原参考书的 `hasBlueprint`；
+ * - 绑定 upsert 以 `bookId` 为主键，`blueprintId = null` 表示解绑；
+ * - `findBoundBlueprintByBookId` 供章内 AI 与 Worker 读取唯一绑定蓝图。
+ */
+export interface ReferenceLibraryRepository {
+  createBook(input: CreateReferenceBookRecordInput): Promise<ReferenceBookRecord>;
+  /** 批量书单导入（`sourceType: 'catalog_csv'`，无样章），返回落库后的摘要记录。 */
+  createCatalogBooks(
+    items: readonly CreateCatalogReferenceBookRecordInput[],
+  ): Promise<ReferenceBookRecord[]>;
+  listBooks(filter: ReferenceBookListFilter): Promise<ReferenceBookPage>;
+  findBookById(id: string): Promise<ReferenceBookRecord | null>;
+  listChapters(referenceBookId: string): Promise<ReferenceChapterMetaRecord[]>;
+  /** 读取单章正文；章节不属于目标参考书时返回 `null`。 */
+  findChapter(referenceBookId: string, chapterId: string): Promise<ReferenceChapterRecord | null>;
+  /** 删除参考书（级联样章）；不存在返回 false。 */
+  deleteBook(id: string): Promise<boolean>;
+
+  createBlueprint(input: CreateReferenceBlueprintRecordInput): Promise<ReferenceBlueprintRecord>;
+  listBlueprints(filter: ReferenceBlueprintListFilter): Promise<ReferenceBlueprintPage>;
+  listBlueprintsByBook(referenceBookId: string): Promise<ReferenceBlueprintRecord[]>;
+  findBlueprintById(id: string): Promise<ReferenceBlueprintRecord | null>;
+  updateBlueprint(
+    id: string,
+    patch: UpdateReferenceBlueprintRecordPatch,
+  ): Promise<ReferenceBlueprintRecord | null>;
+  deleteBlueprint(id: string): Promise<boolean>;
+
+  /** 读取作品已绑定的拆书蓝图；未绑定 / 蓝图已删除返回 `null`。 */
+  findBoundBlueprintByBookId(bookId: string): Promise<ReferenceBlueprintRecord | null>;
+  findBinding(bookId: string): Promise<BookReferenceBindingRecord | null>;
+  /** 绑定 / 切换作品蓝图（同一作品只保留一条绑定）。 */
+  upsertBinding(bookId: string, blueprintId: string): Promise<BookReferenceBindingRecord>;
+  /** 解绑作品蓝图；原本未绑定返回 false。 */
+  deleteBinding(bookId: string): Promise<boolean>;
 }

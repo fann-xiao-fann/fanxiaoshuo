@@ -67,6 +67,7 @@ async function assembleContextForChapter(
 ): Promise<AssembledChapterContext> {
   const book = await requireActiveBookAggregate(deps, chapter.bookId);
   const outline = await deps.bookOutlines.findByBookId(chapter.bookId);
+  const boundBlueprint = await deps.referenceLibrary.findBoundBlueprintByBookId(chapter.bookId);
   const cardRecords = await deps.knowledgeCards.listByBook(chapter.bookId);
   const volumeAggregates = await deps.volumes.listByBook(chapter.bookId, 'active');
   const chapterMetas = await deps.chapters.listByBook(chapter.bookId, 'active');
@@ -146,6 +147,16 @@ async function assembleContextForChapter(
           worldSetting: outline.worldSetting,
           styleGuide: outline.styleGuide,
           endingPlan: outline.endingPlan,
+        }
+      : null,
+    // 参考风格蓝图：作品绑定后自动注入 `reference-blueprint` 分段（未绑定为 null，行为不变）。
+    referenceBlueprint: boundBlueprint
+      ? {
+          title: boundBlueprint.title,
+          platformFlavor: boundBlueprint.platformFlavor,
+          genre: boundBlueprint.genre,
+          summary: boundBlueprint.summary,
+          blueprint: boundBlueprint.blueprint,
         }
       : null,
     cards,

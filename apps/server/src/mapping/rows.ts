@@ -5,6 +5,9 @@ import type {
   ChapterRow,
   ChapterSummaryRow,
   KnowledgeCardRow,
+  ReferenceBlueprintRow,
+  ReferenceBookRow,
+  ReferenceChapterRow,
   ToolboxRunRow,
   VolumeRow,
   WorkflowRunRow,
@@ -16,6 +19,10 @@ import {
   apiErrorCodeSchema,
   chapterSummarySourceSchema,
   knowledgeCardCategorySchema,
+  referenceBlueprintDataSchema,
+  referenceBookMetricsSchema,
+  referencePlatformSchema,
+  referenceSourceTypeSchema,
   toolboxInputsSchema,
   toolboxOutputSchema,
   toolboxRunStatusSchema,
@@ -28,6 +35,7 @@ import {
   workflowStepStatusSchema,
   type ChapterSummarySource,
   type KnowledgeCardCategory,
+  type ReferenceBlueprintData,
   type WorkflowMode,
   type WorkflowRunConfig,
 } from '@fanxiaoshuo/shared';
@@ -39,6 +47,10 @@ import type {
   ChapterRevisionRecord,
   ChapterSummaryRecord,
   KnowledgeCardRecord,
+  ReferenceBlueprintRecord,
+  ReferenceBookRecord,
+  ReferenceChapterMetaRecord,
+  ReferenceChapterRecord,
   ToolboxRunRecord,
   VolumeRecord,
   WorkflowRunRecord,
@@ -353,5 +365,131 @@ export function mapToolboxRunRow(row: ToolboxRunRow): ToolboxRunRecord {
     errorCode: parseApiErrorCodeOrNull(row.errorCode),
     errorMessage: row.errorMessage,
     createdAt: row.createdAt,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*        Change 6：参考书库 / 样章 / 拆书蓝图 / 作品 ↔ 蓝图绑定行映射        */
+/* -------------------------------------------------------------------------- */
+
+/** 蓝图脏数据兜底（空结构仍通过共享契约校验，避免列表接口整体 500）。 */
+const EMPTY_REFERENCE_BLUEPRINT: ReferenceBlueprintData = {
+  goldenThreeChapters: {
+    openingHook: '',
+    chapter1Goal: '',
+    chapter2Goal: '',
+    chapter3Goal: '',
+    pacingCurve: '',
+  },
+  styleDna: {
+    pov: '',
+    sentenceRhythm: '',
+    dialogueRatio: '',
+    emotionalTone: '',
+    signatureTechniques: [],
+    forbiddenCliches: [],
+  },
+  conflictPattern: {
+    coreLoop: '',
+    hookDensity: '',
+    payoffStyle: '',
+    cliffhangerFormula: '',
+  },
+  characterArchetypes: [],
+  promptDirective: '',
+};
+
+/** 标签 JSON 归一（仅保留非空字符串，去重并截断至契约上限）。 */
+function parseReferenceTags(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string') {
+      continue;
+    }
+    const tag = entry.trim();
+    if (tag.length === 0 || seen.has(tag)) {
+      continue;
+    }
+    seen.add(tag);
+    tags.push(tag);
+  }
+  return tags.slice(0, 20);
+}
+
+/** `reference_books` 行 → 领域记录（枚举 / 指标均做脏数据兜底）。 */
+export function mapReferenceBookRow(row: ReferenceBookRow): ReferenceBookRecord {
+  const parsedPlatform = referencePlatformSchema.safeParse(row.platform);
+  const parsedSourceType = referenceSourceTypeSchema.safeParse(row.sourceType);
+  const parsedMetrics = referenceBookMetricsSchema.safeParse(row.metricsJson);
+
+  return {
+    id: row.id,
+    title: row.title,
+    author: row.author,
+    platform: parsedPlatform.success ? parsedPlatform.data : 'other',
+    genre: row.genre,
+    tags: parseReferenceTags(row.tagsJson),
+    synopsis: row.synopsis,
+    sourceType: parsedSourceType.success ? parsedSourceType.data : 'manual_paste',
+    metrics: parsedMetrics.success ? parsedMetrics.data : {},
+    chapterCount: row.chapterCount,
+    totalWordCount: row.totalWordCount,
+    hasBlueprint: row.hasBlueprint,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+/** `reference_chapters` 行 → 领域记录（含正文）。 */
+export function mapReferenceChapterRow(row: ReferenceChapterRow): ReferenceChapterRecord {
+  return {
+    id: row.id,
+    referenceBookId: row.referenceBookId,
+    chapterIndex: row.chapterIndex,
+    title: row.title,
+    contentText: row.contentText,
+    wordCount: row.wordCount,
+    createdAt: row.createdAt,
+  };
+}
+
+/** `reference_chapters` 行 → 目录项（**剥离正文**，列表与详情不使用大字段）。 */
+export function mapReferenceChapterMetaRow(
+  row: Omit<ReferenceChapterRow, 'contentText'>,
+): ReferenceChapterMetaRecord {
+  return {
+    id: row.id,
+    referenceBookId: row.referenceBookId,
+    chapterIndex: row.chapterIndex,
+    title: row.title,
+    wordCount: row.wordCount,
+    createdAt: row.createdAt,
+  };
+}
+
+/** `reference_blueprints` 行 → 领域记录（`blueprint_json` 归一为契约结构）。 */
+export function mapReferenceBlueprintRow(row: ReferenceBlueprintRow): ReferenceBlueprintRecord {
+  const parsedPlatform = referencePlatformSchema.safeParse(row.platformFlavor);
+  const parsedBlueprint = referenceBlueprintDataSchema.safeParse(row.blueprintJson);
+
+  return {
+    id: row.id,
+    referenceBookId: row.referenceBookId,
+    title: row.title,
+    platformFlavor: parsedPlatform.success ? parsedPlatform.data : 'other',
+    genre: row.genre,
+    summary: row.summary,
+    blueprint: parsedBlueprint.success ? parsedBlueprint.data : EMPTY_REFERENCE_BLUEPRINT,
+    analyzedChapters: row.analyzedChapters,
+    modelRef: row.modelRef,
+    inputTokens: row.inputTokens,
+    outputTokens: row.outputTokens,
+    estimatedCostUsd: parseNumeric(row.estimatedCostUsd),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 }

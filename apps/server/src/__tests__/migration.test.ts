@@ -185,4 +185,66 @@ describe('Drizzle 迁移产物', () => {
     expect(sql).toContain('"pause_requested" boolean DEFAULT false NOT NULL');
     expect(sql).toContain('"cancel_requested" boolean DEFAULT false NOT NULL');
   });
+
+  it('SQL 覆盖 Change 6 参考书库 4 张表、索引、唯一约束与外键行为（cascade / set null）', () => {
+    const sql = readSql();
+
+    for (const table of [
+      'reference_books',
+      'reference_chapters',
+      'reference_blueprints',
+      'book_reference_bindings',
+    ]) {
+      expect(sql).toContain(`CREATE TABLE "${table}"`);
+    }
+
+    // 参考书列表 / 蓝图库筛选索引与样章唯一序号
+    for (const indexName of [
+      'reference_books_platform_idx',
+      'reference_books_updated_idx',
+      'reference_blueprints_book_idx',
+      'reference_blueprints_platform_idx',
+      'book_reference_bindings_blueprint_idx',
+    ]) {
+      expect(sql).toContain(`CREATE INDEX "${indexName}"`);
+    }
+    expect(sql).toContain('CREATE UNIQUE INDEX "reference_chapters_book_index_unique"');
+    expect(sql).toContain('("reference_book_id","chapter_index")');
+
+    // 外键：样章 / 绑定级联清理，删除参考书时蓝图 reference_book_id 置 null
+    expect(sql).toContain('reference_chapters_reference_book_id_reference_books_id_fk');
+    expect(sql).toContain('reference_blueprints_reference_book_id_reference_books_id_fk');
+    expect(sql).toContain('book_reference_bindings_book_id_books_id_fk');
+    expect(sql).toContain('book_reference_bindings_blueprint_id_reference_blueprints_id_fk');
+    expect(sql).toMatch(
+      /reference_chapters_reference_book_id_reference_books_id_fk[\s\S]*ON DELETE cascade/,
+    );
+    expect(sql).toMatch(
+      /reference_blueprints_reference_book_id_reference_books_id_fk[\s\S]*ON DELETE set null/,
+    );
+    expect(sql).toMatch(
+      /book_reference_bindings_blueprint_id_reference_blueprints_id_fk[\s\S]*ON DELETE cascade/,
+    );
+
+    // 列类型 / 默认值 / numeric 精度严格对齐设计文档第 3 节
+    expect(sql).toContain('"title" varchar(200) NOT NULL');
+    expect(sql).toContain('"author" varchar(120) DEFAULT \'\' NOT NULL');
+    expect(sql).toContain('"platform" varchar(32) DEFAULT \'other\' NOT NULL');
+    expect(sql).toContain('"genre" varchar(80) DEFAULT \'\' NOT NULL');
+    expect(sql).toContain('"tags_json" jsonb DEFAULT \'[]\'::jsonb NOT NULL');
+    expect(sql).toContain('"metrics_json" jsonb DEFAULT \'{}\'::jsonb NOT NULL');
+    expect(sql).toContain('"source_type" varchar(32) NOT NULL');
+    expect(sql).toContain('"chapter_count" integer DEFAULT 0 NOT NULL');
+    expect(sql).toContain('"total_word_count" integer DEFAULT 0 NOT NULL');
+    expect(sql).toContain('"has_blueprint" boolean DEFAULT false NOT NULL');
+    expect(sql).toContain('"content_text" text DEFAULT \'\' NOT NULL');
+    expect(sql).toContain('"chapter_index" integer NOT NULL');
+    expect(sql).toContain('"platform_flavor" varchar(32) DEFAULT \'other\' NOT NULL');
+    expect(sql).toContain('"blueprint_json" jsonb NOT NULL');
+    expect(sql).toContain('"analyzed_chapters" integer DEFAULT 0 NOT NULL');
+    expect(sql).toContain('"model_ref" varchar(256)');
+    expect(sql).toContain('"estimated_cost_usd" numeric(12, 6) DEFAULT \'0\' NOT NULL');
+    expect(sql).toContain('"book_id" uuid PRIMARY KEY NOT NULL');
+    expect(sql).toContain('"blueprint_id" uuid NOT NULL');
+  });
 });

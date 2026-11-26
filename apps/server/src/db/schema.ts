@@ -1,3 +1,4 @@
+import type { ReferenceBlueprintData, ReferenceBookMetrics } from '@fanxiaoshuo/shared';
 import {
   boolean,
   customType,
@@ -477,3 +478,117 @@ export const toolboxRuns = pgTable(
 );
 
 export type ToolboxRunRow = typeof toolboxRuns.$inferSelect;
+
+/* -------------------------------------------------------------------------- */
+/*        Change 6：参考书库 / 样章 / 拆书蓝图 / 作品 ↔ 蓝图绑定（4 张表）        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 参考书库 4 张表（见 `openspec/changes/reference-library-and-deconstruct/design.md` 第 3 节）。
+ *
+ * 跨进程契约：`apps/worker` 使用原生 SQL 直接查询 `book_reference_bindings`
+ * 与 `reference_blueprints`（`blueprint_json`），任何重命名都会在集成阶段立刻暴露，
+ * 禁止单侧修改。
+ *
+ * 关键约束：
+ * - `reference_chapters` 通过 `ON DELETE CASCADE` 随参考书清理；
+ * - `reference_blueprints.reference_book_id` 为 `ON DELETE SET NULL`，
+ *   删除参考书原文后拆书蓝图仍可独立留存并被作品绑定复用；
+ * - `book_reference_bindings` 双向级联：删书或删蓝图均自动清理绑定，绝不遗留悬空外键。
+ */
+
+export const referenceBooks = pgTable(
+  'reference_books',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    title: varchar('title', { length: 200 }).notNull(),
+    author: varchar('author', { length: 120 }).notNull().default(''),
+    // fanqie | qidian | jjwxc | zongheng | other
+    platform: varchar('platform', { length: 32 }).notNull().default('other'),
+    genre: varchar('genre', { length: 80 }).notNull().default(''),
+    tagsJson: jsonb('tags_json').$type<string[]>().notNull().default([]),
+    synopsis: text('synopsis').notNull().default(''),
+    // text_import | epub_import | catalog_csv | manual_paste
+    sourceType: varchar('source_type', { length: 32 }).notNull(),
+    metricsJson: jsonb('metrics_json').$type<ReferenceBookMetrics>().notNull().default({}),
+    chapterCount: integer('chapter_count').notNull().default(0),
+    totalWordCount: integer('total_word_count').notNull().default(0),
+    hasBlueprint: boolean('has_blueprint').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('reference_books_platform_idx').on(table.platform),
+    index('reference_books_updated_idx').on(table.updatedAt),
+  ],
+);
+
+export const referenceChapters = pgTable(
+  'reference_chapters',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    referenceBookId: uuid('reference_book_id')
+      .notNull()
+      .references(() => referenceBooks.id, { onDelete: 'cascade' }),
+    // 0-based 章节序号（与导入顺序严格一致）
+    chapterIndex: integer('chapter_index').notNull(),
+    title: varchar('title', { length: 200 }).notNull(),
+    contentText: text('content_text').notNull().default(''),
+    wordCount: integer('word_count').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('reference_chapters_book_index_unique').on(
+      table.referenceBookId,
+      table.chapterIndex,
+    ),
+  ],
+);
+
+export const referenceBlueprints = pgTable(
+  'reference_blueprints',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    referenceBookId: uuid('reference_book_id').references(() => referenceBooks.id, {
+      onDelete: 'set null',
+    }),
+    title: varchar('title', { length: 200 }).notNull(),
+    platformFlavor: varchar('platform_flavor', { length: 32 }).notNull().default('other'),
+    genre: varchar('genre', { length: 80 }).notNull().default(''),
+    summary: text('summary').notNull().default(''),
+    blueprintJson: jsonb('blueprint_json').$type<ReferenceBlueprintData>().notNull(),
+    analyzedChapters: integer('analyzed_chapters').notNull().default(0),
+    modelRef: varchar('model_ref', { length: 256 }),
+    inputTokens: integer('input_tokens').notNull().default(0),
+    outputTokens: integer('output_tokens').notNull().default(0),
+    estimatedCostUsd: numeric('estimated_cost_usd', { precision: 12, scale: 6 })
+      .notNull()
+      .default('0'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('reference_blueprints_book_idx').on(table.referenceBookId),
+    index('reference_blueprints_platform_idx').on(table.platformFlavor),
+  ],
+);
+
+export const bookReferenceBindings = pgTable(
+  'book_reference_bindings',
+  {
+    bookId: uuid('book_id')
+      .primaryKey()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    blueprintId: uuid('blueprint_id')
+      .notNull()
+      .references(() => referenceBlueprints.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [index('book_reference_bindings_blueprint_idx').on(table.blueprintId)],
+);
+
+export type ReferenceBookRow = typeof referenceBooks.$inferSelect;
+export type ReferenceChapterRow = typeof referenceChapters.$inferSelect;
+export type ReferenceBlueprintRow = typeof referenceBlueprints.$inferSelect;
+export type BookReferenceBindingRow = typeof bookReferenceBindings.$inferSelect;

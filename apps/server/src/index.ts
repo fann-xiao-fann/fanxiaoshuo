@@ -22,6 +22,7 @@ import { createDrizzleChapterSummaryRepository } from './repositories/drizzle/ch
 import { createDrizzleKnowledgeCardRepository } from './repositories/drizzle/knowledge-card-repository.js';
 import { createDrizzleModelRepository } from './repositories/drizzle/model-repository.js';
 import { createDrizzleProviderRepository } from './repositories/drizzle/provider-repository.js';
+import { createDrizzleReferenceLibraryRepository } from './repositories/drizzle/reference-library-repository.js';
 import { createDrizzleToolboxRunRepository } from './repositories/drizzle/toolbox-run-repository.js';
 import { createDrizzleUsageLogRepository } from './repositories/drizzle/usage-log-repository.js';
 import { createDrizzleVolumeRepository } from './repositories/drizzle/volume-repository.js';
@@ -81,6 +82,7 @@ export async function startServer(): Promise<RunningServer> {
   const chapterSummaries = createDrizzleChapterSummaryRepository(db);
   const workflowRuns = createDrizzleWorkflowRunRepository(db);
   const toolboxRuns = createDrizzleToolboxRunRepository(db);
+  const referenceLibrary = createDrizzleReferenceLibraryRepository(db);
 
   const gateway = new ModelGateway({
     usageLogger: async (record) => {
@@ -113,6 +115,7 @@ export async function startServer(): Promise<RunningServer> {
     chapterSummaries,
     workflowRuns,
     toolboxRuns,
+    referenceLibrary,
     workflowQueue,
     workflowEventBus,
     gateway,
