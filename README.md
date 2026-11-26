@@ -2,7 +2,7 @@
 
 面向内部批量网文创作的 **AI 工作台**：用一组分工明确的写书 Agent 串起「立项起盘 → 设定集维护 → 拆细纲 → 逐章成文 → 审稿返工 → 校审导出」流水线，并提供模型配置、Token/费用计量与基础设施健康诊断。
 
-> 本仓库为 **pnpm + TypeScript（strict）Monorepo**。现已完整交付 **Change 1–6 全部六大工作台模块（零占位页）**：**Change 1**（工作区骨架 / 契约 / 模型配置中心 / 运行期底座 / 工作台外壳）、**Change 2**（书架书库、卷章目录树、TipTap 长文编辑器、历史快照与安全回滚、整本导出 TXT/MD）、**Change 3**（Book Bible 设定记忆层、预算感知上下文组装、编辑器内流式 AI 写作与原子 AI 快照留底应用）、**Change 4**（多 Agent 批量写书流水线引擎、审稿返工闭环、预算熔断与 `/workflows` 实时控制台）、**Change 5**（Schema 驱动创作工具盒 `/toolbox`：6 大单点创作工具、作品上下文注入、持久化历史、一键沉淀设定卡/总大纲）与 **Change 6**（合规参考书库与 AI 拆书中心 `/library`：本地 TXT·MD·EPUB 智能拆章、番茄/起点风向书单 CSV·JSON 导入、AI 拆书生成黄金三章与文风 DNA 蓝图、绑定作品后自动注入章内 AI 写作与批量流水线）。
+> 本仓库为 **pnpm + TypeScript（strict）Monorepo**。现已完整交付 **Change 1–7 全部工作台模块（零占位页）**：**Change 1**（工作区骨架 / 契约 / 模型配置中心 / 运行期底座 / 工作台外壳）、**Change 2**（书架书库、卷章目录树、TipTap 长文编辑器、历史快照与安全回滚、整本导出 TXT/MD）、**Change 3**（Book Bible 设定记忆层、预算感知上下文组装、编辑器内流式 AI 写作与原子 AI 快照留底应用）、**Change 4**（多 Agent 批量写书流水线引擎、审稿返工闭环、预算熔断与 `/workflows` 实时控制台）、**Change 5**（Schema 驱动创作工具盒 `/toolbox`：6 大单点创作工具、作品上下文注入、持久化历史、一键沉淀设定卡/总大纲）、**Change 6**（合规参考书库与 AI 拆书中心 `/library`：本地 TXT·MD·EPUB 智能拆章、番茄/起点风向书单 CSV·JSON 导入、AI 拆书生成黄金三章与文风 DNA 蓝图、绑定作品后自动注入章内 AI 写作与批量流水线）与 **Change 7**（多流派工作流模板引擎与 HITL 人工门禁：标准全链路 / 拆书仿写多拍分段流 / 蓝图人审双阶段门禁流 / 爆款平台风味与确定性去 AI 味流）。
 
 ---
 
@@ -113,7 +113,7 @@ pnpm dev
 3. 为 4 个写书角色绑定默认模型，点击「一键测通」验证连通性（会真实调用并落盘用量日志）。
 4. 打开 `/runtime` 确认 PG / Redis / Worker 诊断卡片全部绿色，触发一次冒烟任务观察 SSE 状态流转。
 5. 打开 `/books` 新建作品 → 进入 `/books/:bookId` 建卷建章 → 在右侧「设定集」维护全书总大纲与 6 类设定卡、在「本章记忆」编写细纲或调用 `lorekeeper` 一键提炼摘要 → 在「AI 写作」预览 Token 预算并发起续写/扩写/改写/润色流式生成，确认后自动留底 `ai` 快照写回正文 → 随时在历史版本一键回滚或「导出」整本 TXT / Markdown。
-6. 打开 `/workflows` 点击「新建批量批次」→ 选择目标作品与章节（或按卷自动建章）、运行模式（`outline_only` / `write_chapters` / `full_pipeline`）、审稿与最大返工轮次、摘要提取与 `maxCostUsd` 费用熔断上限 → 实时观察逐章阶段流转、审稿得分与费用表盘；支持随时暂停、上调预算断点续跑、取消、单步重试，并一键跳回对应章节编辑器审阅。
+6. 打开 `/workflows` 点击「新建批量批次」→ 选择 4 套内置流派模板（标准全链路 / 拆书仿写分段流 / 蓝图人审门禁流 / 爆款去 AI 味流）、目标作品与章节（或按卷自动建章）、参考蓝图/分段数/平台风味/去 AI 味开关与 `maxCostUsd` 费用熔断上限 → 实时观察逐章阶段流转、审稿得分与去 AI 味前后对比徽标；选择「蓝图人审门禁流」时会自动停在 `awaiting_approval` 供在线微调每章蓝图后一键「批准蓝图并放行成文」，支持随时暂停、上调预算断点续跑、取消、单步重试，并一键跳回对应章节编辑器审阅。
 7. 打开 `/toolbox`（或在写作工作区「设定集」面板点击「工具盒生成」携带当前书籍上下文直达）→ 选择书名简介、人物卡、世界观势力、金手指、剧情钩子或片段质检 6 大内置工具，`Ctrl/Cmd+Enter` 一键生成结构化卡片，直接「存为设定卡」或「写入全书大纲」，并在「创作历史」随时回看与清理。
 8. 打开 `/library`（合规参考书库与拆书中心）→ 导入自有/公版 TXT·MD（自动 UTF-8/GB18030 解码与中文章节切分）、标准 EPUB 或番茄/起点风向书单 CSV/JSON → 一键「AI 拆书」提炼黄金三章节奏图谱与文风 DNA 蓝图（严禁照搬原著人名与桥段）→ 在蓝图库在线精调指令并一键「应用到作品」，章内 AI 写作与后台批量流水线均会自动吸收该蓝图的节奏与文风约束。
 
@@ -224,19 +224,22 @@ pnpm --filter @fanxiaoshuo/web run typecheck
 | POST | `/chapters/:chapterId/ai/stream` | 章内流式 AI 写作（`continue` / `expand` / `rewrite` / `polish`，POST+SSE 推送 `start`/`delta`/`done`/`error`，支持中止与用量审计） |
 | POST | `/chapters/:chapterId/ai/apply` | 原子应用 AI 正文（单事务校验 `expectedVersion` → 先留底 `source: 'ai'` 不可变快照 → 更新正文与版本 +1） |
 
-### 多 Agent 批量流水线（Change 4）
+### 多 Agent 批量流水线与多流派模板 / HITL 门禁（Change 4 & Change 7）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/workflows/runs` | 分页筛选批量流水线列表（支持 `bookId` / `status` / `mode` / `page` / `pageSize`） |
-| POST | `/workflows/runs` | 创建批量流水线并入队（前置校验所需角色绑定；支持 `chapterIds` 或 `autoCreateChapters` 互斥建章） |
-| GET | `/workflows/runs/:runId` | 查询批次详情（含配置快照、累计 Token/费用、逐章有序步骤、审稿得分/问题清单与留底快照 ID） |
+| GET | `/workflows/templates` | 获取 4 套内置流派模板目录（`standard` / `deconstruct_imitate` / `blueprint_hitl` / `viral_deslop`） |
+| GET | `/workflows/runs` | 分页筛选批量流水线列表（支持 `bookId` / `status` / `template` / `page` / `pageSize`） |
+| POST | `/workflows/runs` | 创建批量流水线并入队（前置校验蓝图与角色绑定；`deconstruct_imitate` 缺蓝图返回 `409 REFERENCE_BLUEPRINT_REQUIRED`；支持 `chapterIds` 或 `autoCreateChapters` 互斥建章） |
+| GET | `/workflows/runs/:runId` | 查询批次详情（含模板、批准状态、配置快照、累计 Token/费用、逐章有序步骤、结构化蓝图、去 AI 味前后对比报告、审稿得分与留底快照 ID） |
+| PATCH | `/workflows/runs/:runId/steps/:stepId/blueprint` | 在线修改单章结构化蓝图（仅 `awaiting_approval` / `paused` 批次允许） |
+| POST | `/workflows/runs/:runId/approve` | 批准全批章节蓝图并重新入队放行 Phase B 成文（支持可选上调 `maxCostUsd`；Phase B 跳过 `showrunner` 重规划） |
 | POST | `/workflows/runs/:runId/pause` | 请求暂停（`queued` 立即转 `paused`；`running` 置位暂停标记在安全断点收敛为 `USER_PAUSED`） |
 | POST | `/workflows/runs/:runId/resume` | 断点续跑（支持可选上调 `maxCostUsd`；预算耗尽未上调返回 `402 BUDGET_EXCEEDED`；跳过已完成章节重新入队） |
-| POST | `/workflows/runs/:runId/cancel` | 取消批次（立即或安全断点收敛为 `cancelled`，未执行步骤置 `skipped`，保留已完成章节） |
-| POST | `/workflows/runs/:runId/steps/:stepId/retry` | 重试单个失败/跳过步骤并重新入队继续执行后续章节 |
-| DELETE | `/workflows/runs/:runId` | 删除终态批次记录（`queued` / `running` / `paused` 活跃态拦截返回 `409 WORKFLOW_RUN_ACTIVE`，不删除已生成章节） |
-| GET | `/workflows/events` | 批量流水线 SSE 实时事件流（支持 `?runId=` 过滤，推送 `ready` / `workflow-event` / `ping`） |
+| POST | `/workflows/runs/:runId/cancel` | 取消批次（立即或安全断点收敛为 `cancelled`，含 `awaiting_approval` 立即取消，未执行步骤置 `skipped`，保留已完成章节） |
+| POST | `/workflows/runs/:runId/steps/:stepId/retry` | 重试单个失败步骤并重新入队继续执行后续章节 |
+| DELETE | `/workflows/runs/:runId` | 删除终态批次记录（`queued` / `running` / `paused` / `awaiting_approval` 活跃态拦截返回 `409 WORKFLOW_RUN_ACTIVE`，不删除已生成章节） |
+| GET | `/workflows/events` | 批量流水线 SSE 实时事件流（支持 `?runId=` 过滤，推送 `ready` / `workflow-event`（含 `workflow.awaiting_approval` 与 `segmenting`/`refining`/`deslopping` 阶段）/ `ping`） |
 
 ### 创作工具盒（Change 5）
 

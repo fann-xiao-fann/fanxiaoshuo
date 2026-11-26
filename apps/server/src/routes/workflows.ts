@@ -116,6 +116,20 @@ export function requiredWorkflowRolesForTemplate(
   return requiredWorkflowRoles(mode, config);
 }
 
+/** 续跑 / 重试时按批次当前阶段推导必需角色（已批准的 `blueprint_hitl` Phase B 不再要求 `showrunner`）。 */
+function requiredRolesForResumeOrRetry(current: WorkflowRunRecord): AgentRole[] {
+  const flags = {
+    enableCritic: current.config.enableCritic,
+    enableSummary: current.config.enableSummary,
+  };
+  if (current.template === 'blueprint_hitl') {
+    return current.blueprintApproved
+      ? requiredDraftingRoles(flags)
+      : ['showrunner'];
+  }
+  return requiredWorkflowRolesForTemplate(current.template, current.mode, flags);
+}
+
 /**
  * 读取请求体中**显式**传入的 `enableDeslop`。
  * `createWorkflowRunSchema` 会为未传字段补默认值（`false`），
@@ -577,13 +591,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: ServerDepende
     }
 
     // 续跑前重新校验角色模型（期间可能被停用或解绑）。
-    await requireRoleModels(
-      deps,
-      requiredWorkflowRoles(current.mode, {
-        enableCritic: current.config.enableCritic,
-        enableSummary: current.config.enableSummary,
-      }),
-    );
+    await requireRoleModels(deps, requiredRolesForResumeOrRetry(current));
 
     const detail = await deps.workflowRuns.resume(runId, {
       ...(input.maxCostUsd === undefined ? {} : { maxCostUsd: input.maxCostUsd }),
@@ -647,13 +655,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: ServerDepende
       );
     }
 
-    await requireRoleModels(
-      deps,
-      requiredWorkflowRoles(current.mode, {
-        enableCritic: current.config.enableCritic,
-        enableSummary: current.config.enableSummary,
-      }),
-    );
+    await requireRoleModels(deps, requiredRolesForResumeOrRetry(current));
 
     const detail = await deps.workflowRuns.retryStep(runId, stepId);
     if (!detail) {
