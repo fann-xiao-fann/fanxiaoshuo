@@ -10,18 +10,23 @@ import {
   DEFAULT_WORKFLOW_MAX_COST_USD,
   DEFAULT_WORKFLOW_MAX_REWORK_ROUNDS,
   DEFAULT_WORKFLOW_MIN_PASS_SCORE,
+  DEFAULT_WORKFLOW_SEGMENT_COUNT,
   MAX_WORKFLOW_CHAPTERS_PER_RUN,
   MAX_WORKFLOW_MAX_COST_USD,
   MAX_WORKFLOW_REWORK_ROUNDS,
+  MAX_WORKFLOW_SEGMENT_COUNT,
   MIN_WORKFLOW_MAX_COST_USD,
+  MIN_WORKFLOW_SEGMENT_COUNT,
   workflowEventTypeSchema,
   workflowModeSchema,
   workflowPauseReasonSchema,
   workflowRunStatusSchema,
   workflowStepStageSchema,
   workflowStepStatusSchema,
+  workflowTemplateSchema,
 } from '../constants/workflows.js';
 import { apiErrorCodeSchema } from '../errors.js';
+import { referencePlatformSchema } from './library.js';
 import {
   isoDateTimeSchema,
   nonNegativeIntSchema,
@@ -54,6 +59,138 @@ export const autoCreateChaptersConfigSchema = z
 
 export type AutoCreateChaptersConfig = z.infer<typeof autoCreateChaptersConfigSchema>;
 export type AutoCreateChaptersConfigPayload = z.input<typeof autoCreateChaptersConfigSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                            工作流模板目录 DTO                                */
+/* -------------------------------------------------------------------------- */
+
+/** 模板名称 / 卖点 / 说明的展示文本长度上限。 */
+const MAX_TEMPLATE_NAME_LENGTH = 60;
+const MAX_TEMPLATE_TAGLINE_LENGTH = 120;
+const MAX_TEMPLATE_DESCRIPTION_LENGTH = 600;
+
+/**
+ * 单套工作流模板的声明式元数据 DTO。
+ * 与 `WORKFLOW_TEMPLATE_DEFINITIONS` 字段一一对应，供 `GET /api/v1/workflows/templates` 返回。
+ */
+export const workflowTemplateDefinitionSchema = z
+  .strictObject({
+    id: workflowTemplateSchema,
+    name: z.string().min(1).max(MAX_TEMPLATE_NAME_LENGTH),
+    tagline: z.string().min(1).max(MAX_TEMPLATE_TAGLINE_LENGTH),
+    description: z.string().min(1).max(MAX_TEMPLATE_DESCRIPTION_LENGTH),
+    /** 是否强制绑定参考拆书蓝图 */
+    requiresBlueprint: z.boolean(),
+    /** 是否支持 `awaiting_approval` 人工审核门禁 */
+    supportsApprovalGate: z.boolean(),
+    /** 是否默认开启去 AI 味精修 */
+    enablesDeslopByDefault: z.boolean(),
+    /** 未显式指定时的默认运行模式 */
+    defaultMode: workflowModeSchema,
+  })
+  .describe('工作流模板声明式元数据');
+
+export type WorkflowTemplateDefinitionDto = z.infer<typeof workflowTemplateDefinitionSchema>;
+
+/** `GET /api/v1/workflows/templates` 响应（内置 4 套模板）。 */
+export const workflowTemplatesResponseSchema = z
+  .strictObject({
+    templates: z.array(workflowTemplateDefinitionSchema),
+  })
+  .describe('工作流模板目录响应');
+
+export type WorkflowTemplatesResponse = z.infer<typeof workflowTemplatesResponseSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                              结构化章节蓝图                                  */
+/* -------------------------------------------------------------------------- */
+
+/** 蓝图长文本字段（目标 / 冲突 / 转折 / 章尾钩子 / 单个节拍）长度上限。 */
+const MAX_BLUEPRINT_TEXT_LENGTH = 600;
+
+/** 蓝图列表项（伏笔 / 人物状态）单条长度上限。 */
+const MAX_BLUEPRINT_LIST_ITEM_LENGTH = 300;
+
+/** 每章叙事节拍数量上限。 */
+const MAX_BLUEPRINT_SCENE_BEATS = 6;
+
+/** 每章伏笔钩子数量上限。 */
+const MAX_BLUEPRINT_FORESHADOWING_HOOKS = 8;
+
+/** 每章人物状态条目数量上限。 */
+const MAX_BLUEPRINT_CHARACTER_STATES = 10;
+
+/**
+ * 结构化章节蓝图（`blueprint_hitl` 人工审核对象 / `deconstruct_imitate` 分拍骨架）。
+ * 落盘 `workflow_steps.blueprint_json`，作者可在线编辑后放行成文。
+ */
+export const chapterBlueprintSchema = z
+  .strictObject({
+    /** 本章核心目标（一句话告清「这一章要完成什么」） */
+    chapterGoal: z.string().trim().max(MAX_BLUEPRINT_TEXT_LENGTH).default(''),
+    /** 叙事节拍（按阅读顺序串行推进，至少 1 拍、最多 6 拍） */
+    sceneBeats: z
+      .array(z.string().trim().max(MAX_BLUEPRINT_TEXT_LENGTH))
+      .min(1)
+      .max(MAX_BLUEPRINT_SCENE_BEATS),
+    /** 核心冲突 */
+    coreConflict: z.string().trim().max(MAX_BLUEPRINT_TEXT_LENGTH).default(''),
+    /** 关键转折点 */
+    turningPoint: z.string().trim().max(MAX_BLUEPRINT_TEXT_LENGTH).default(''),
+    /** 需要埋设 / 回收的伏笔钩子 */
+    foreshadowingHooks: z
+      .array(z.string().trim().max(MAX_BLUEPRINT_LIST_ITEM_LENGTH))
+      .max(MAX_BLUEPRINT_FORESHADOWING_HOOKS)
+      .default([]),
+    /** 本章人物状态（位置 / 伤势 / 心态 / 关系变化） */
+    characterStates: z
+      .array(z.string().trim().max(MAX_BLUEPRINT_LIST_ITEM_LENGTH))
+      .max(MAX_BLUEPRINT_CHARACTER_STATES)
+      .default([]),
+    /** 章尾钩子（必须能自然衔接下一章） */
+    endingHook: z.string().trim().max(MAX_BLUEPRINT_TEXT_LENGTH).default(''),
+  })
+  .describe('结构化章节蓝图');
+
+export type ChapterBlueprint = z.infer<typeof chapterBlueprintSchema>;
+export type ChapterBlueprintPayload = z.input<typeof chapterBlueprintSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                              去 AI 味对比报告                                */
+/* -------------------------------------------------------------------------- */
+
+/** 报告里单条命中套话的长度上限。 */
+const MAX_DESLOP_CLICHE_LENGTH = 120;
+
+/** 报告里展示的命中套话条数上限。 */
+const MAX_DESLOP_MATCHED_CLICHES = 30;
+
+/**
+ * 单章去 AI 味对比报告（落盘 `workflow_steps.deslop_report_json`）。
+ * 由 `scanAiCliches` 精修前后两次扫描结果直接投影，便于前端展示降幅与洁净度变化。
+ */
+export const workflowDeslopReportSchema = z
+  .strictObject({
+    /** 是否真正执行了定向精修（仅扫描未改写时为 false） */
+    applied: z.boolean(),
+    /** 精修前 AI 腔命中总次数 */
+    beforeClicheCount: nonNegativeIntSchema,
+    /** 精修后 AI 腔命中总次数 */
+    afterClicheCount: nonNegativeIntSchema,
+    /** 精修后仍残留 / 已处理的高频套话清单 */
+    matchedCliches: z
+      .array(z.string().max(MAX_DESLOP_CLICHE_LENGTH))
+      .max(MAX_DESLOP_MATCHED_CLICHES)
+      .default([]),
+    /** 精修前洁净度评分（0–100） */
+    scoreBefore: z.number().int().min(0).max(100),
+    /** 精修后洁净度评分（0–100） */
+    scoreAfter: z.number().int().min(0).max(100),
+  })
+  .describe('单章去 AI 味前后对比报告');
+
+export type WorkflowDeslopReport = z.infer<typeof workflowDeslopReportSchema>;
+export type WorkflowDeslopReportPayload = z.input<typeof workflowDeslopReportSchema>;
 
 /* -------------------------------------------------------------------------- */
 /*                                批次配置快照                                 */
@@ -94,6 +231,21 @@ export const workflowRunConfigSchema = z
       .default(DEFAULT_MAX_CONTEXT_TOKENS),
     /** 全书通用的额外写作指令（可空） */
     instruction: z.string().trim().max(MAX_AI_INSTRUCTION_LENGTH).default(''),
+    /** 工作流模板（未传默认 `standard`，Change 4 既有调用零改动兼容） */
+    template: workflowTemplateSchema.default('standard'),
+    /** 绑定参考拆书蓝图 ID（`deconstruct_imitate` 必填；`null` 表示回退书籍绑定） */
+    referenceBlueprintId: uuidSchema.nullable().default(null),
+    /** 平台风味偏好（`viral_deslop` 节奏指令来源；`null` 表示回退蓝图或默认番茄） */
+    platformFlavor: referencePlatformSchema.nullable().default(null),
+    /** 是否开启去 AI 味精修（`viral_deslop` 默认开启） */
+    enableDeslop: z.boolean().default(false),
+    /** 叙事节拍数（`deconstruct_imitate` 分段起草拍数，2–4） */
+    segmentCount: z
+      .number()
+      .int()
+      .min(MIN_WORKFLOW_SEGMENT_COUNT)
+      .max(MAX_WORKFLOW_SEGMENT_COUNT)
+      .default(DEFAULT_WORKFLOW_SEGMENT_COUNT),
   })
   .describe('批量任务配置快照');
 
@@ -161,6 +313,40 @@ export const createWorkflowRunSchema = z
 export type CreateWorkflowRunInput = z.infer<typeof createWorkflowRunSchema>;
 export type CreateWorkflowRunInputPayload = z.input<typeof createWorkflowRunSchema>;
 
+/**
+ * `PATCH /api/v1/workflows/runs/:runId/steps/:stepId/blueprint` 请求体。
+ * 仅允许在 `awaiting_approval` / `paused` 状态下在线修改章节蓝图。
+ */
+export const updateWorkflowStepBlueprintSchema = z
+  .strictObject({
+    blueprint: chapterBlueprintSchema,
+  })
+  .describe('在线更新章节蓝图请求');
+
+export type UpdateWorkflowStepBlueprintInput = z.infer<typeof updateWorkflowStepBlueprintSchema>;
+export type UpdateWorkflowStepBlueprintInputPayload = z.input<
+  typeof updateWorkflowStepBlueprintSchema
+>;
+
+/**
+ * `POST /api/v1/workflows/runs/:runId/approve` 请求体（可选上调预算上限）。
+ * 批准后服务端将批次重新入队，进入 `blueprint_hitl` 第二阶段成文。
+ */
+export const approveWorkflowRunSchema = z
+  .strictObject({
+    /** 新的预算上限（USD）；`null` 表示解除上限，未传则保持原值 */
+    maxCostUsd: z
+      .number()
+      .min(MIN_WORKFLOW_MAX_COST_USD)
+      .max(MAX_WORKFLOW_MAX_COST_USD)
+      .nullable()
+      .optional(),
+  })
+  .describe('批准蓝图并放行成文请求（可上调预算上限）');
+
+export type ApproveWorkflowRunInput = z.infer<typeof approveWorkflowRunSchema>;
+export type ApproveWorkflowRunInputPayload = z.input<typeof approveWorkflowRunSchema>;
+
 /** `POST /api/v1/workflows/runs/:runId/resume` 请求体（可选上调预算上限）。 */
 export const resumeWorkflowRunSchema = z
   .strictObject({
@@ -209,6 +395,10 @@ export const workflowStepDtoSchema = z
     criticPassed: z.boolean().nullable(),
     criticSummary: z.string().max(MAX_SUMMARY_TEXT_LENGTH).nullable(),
     criticIssues: z.array(z.string().max(MAX_CRITIC_ISSUE_LENGTH)),
+    /** 本章结构化蓝图（未规划 / 旧批次为 null） */
+    blueprint: chapterBlueprintSchema.nullable().default(null),
+    /** 本章去 AI 味对比报告（未执行去味 / 旧批次为 null） */
+    deslopReport: workflowDeslopReportSchema.nullable().default(null),
     outputWordCount: nonNegativeIntSchema,
     inputTokens: tokenCountSchema,
     outputTokens: tokenCountSchema,
@@ -244,6 +434,12 @@ export const workflowRunSummaryDtoSchema = z
     status: workflowRunStatusSchema,
     /** 创建时冻结的配置快照 */
     config: workflowRunConfigSchema,
+    /** 工作流模板（旧批次 / 未传时为 `standard`） */
+    template: workflowTemplateSchema.default('standard'),
+    /** 蓝图是否已由人工批准放行（`blueprint_hitl` Phase B 门禁） */
+    blueprintApproved: z.boolean().default(false),
+    /** 蓝图批准时间（未批准为 null） */
+    approvedAt: isoDateTimeSchema.nullable().default(null),
     totalSteps: nonNegativeIntSchema,
     completedSteps: nonNegativeIntSchema,
     failedSteps: nonNegativeIntSchema,
@@ -293,6 +489,7 @@ export const workflowRunListQuerySchema = z
   .strictObject({
     bookId: emptyToUndefined(uuidSchema.optional()),
     status: emptyToUndefined(workflowRunStatusSchema.optional()),
+    template: emptyToUndefined(workflowTemplateSchema.optional()),
     page: emptyToUndefined(
       z.coerce.number().int().min(1).default(PAGINATION.defaultPage),
     ),

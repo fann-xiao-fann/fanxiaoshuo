@@ -160,6 +160,25 @@ import {
   updateReferenceBlueprintSchema,
   validateToolboxInputs,
 } from '../index.js';
+import {
+  API_ERROR_HTTP_STATUS,
+  DEFAULT_AI_CLICHE_PATTERNS,
+  DEFAULT_WORKFLOW_SEGMENT_COUNT,
+  MAX_WORKFLOW_SEGMENT_COUNT,
+  MIN_WORKFLOW_SEGMENT_COUNT,
+  WORKFLOW_TEMPLATES,
+  WORKFLOW_TEMPLATE_DEFINITIONS,
+  WORKFLOW_TEMPLATE_LABELS,
+  approveWorkflowRunSchema,
+  chapterBlueprintSchema,
+  getWorkflowTemplateDefinition,
+  scanAiCliches,
+  updateWorkflowStepBlueprintSchema,
+  workflowDeslopReportSchema,
+  workflowTemplateDefinitionSchema,
+  workflowTemplateSchema,
+  workflowTemplatesResponseSchema,
+} from '../index.js';
 
 describe('barrel 导出（前后端 / Worker 统一入口）', () => {
   it('导出全部契约常量与 schema', () => {
@@ -298,12 +317,12 @@ describe('Change 3 设定集 / AI 写作契约 barrel 导出', () => {
 describe('Change 4 批量流水线契约 barrel 导出', () => {
   it('导出批量流水线领域枚举与中文展示名', () => {
     expect(WORKFLOW_MODES).toHaveLength(3);
-    expect(WORKFLOW_RUN_STATUSES).toHaveLength(6);
+    expect(WORKFLOW_RUN_STATUSES).toHaveLength(7);
     expect(WORKFLOW_TERMINAL_STATUSES).toHaveLength(3);
     expect(WORKFLOW_STEP_STATUSES).toHaveLength(5);
-    expect(WORKFLOW_STEP_STAGES).toHaveLength(7);
+    expect(WORKFLOW_STEP_STAGES).toHaveLength(11);
     expect(WORKFLOW_PAUSE_REASONS).toHaveLength(2);
-    expect(WORKFLOW_EVENT_TYPES).toHaveLength(7);
+    expect(WORKFLOW_EVENT_TYPES).toHaveLength(8);
 
     expect(WORKFLOW_MODE_LABELS.full_pipeline).toBe('全链路生产');
     expect(WORKFLOW_RUN_STATUS_LABELS.paused).toBe('已暂停');
@@ -372,12 +391,14 @@ describe('Change 5 创作工具盒契约 barrel 导出', () => {
     expect(validateToolboxInputs('book-pitch', {}).ok).toBe(false);
   });
 
-  it('全量 8 个用量场景标签可从 barrel 直接复用', () => {
-    expect(Object.keys(USAGE_SCENE_LABELS)).toHaveLength(8);
+  it('全量 9 个用量场景标签可从 barrel 直接复用', () => {
+    expect(Object.keys(USAGE_SCENE_LABELS)).toHaveLength(9);
     expect(USAGE_SCENES.toolboxRun).toBe('toolbox-run');
     expect(USAGE_SCENE_LABELS['toolbox-run']).toBe('创作工具盒');
     expect(USAGE_SCENES.bookDeconstruct).toBe('book-deconstruct');
     expect(USAGE_SCENE_LABELS['book-deconstruct']).toBe('AI 拆书');
+    expect(USAGE_SCENES.chapterDeslop).toBe('chapter-deslop');
+    expect(USAGE_SCENE_LABELS['chapter-deslop']).toBe('去 AI 味精修');
   });
 });
 
@@ -417,5 +438,37 @@ describe('Change 6 参考书库契约 barrel 导出', () => {
     expect(normalizeReferencePlatform('番茄小说')).toBe('fanqie');
     expect(splitReferenceTextChapters('第一章 风起\n正文')).toHaveLength(1);
     expect(parseReferenceCatalogCsv('书名\n某书').ok).toBe(true);
+  });
+});
+
+describe('Change 7 工作流模板 / 去 AI 味契约 barrel 导出', () => {
+  it('导出 4 套模板声明式目录与查询函数', () => {
+    expect(WORKFLOW_TEMPLATES).toHaveLength(4);
+    expect(WORKFLOW_TEMPLATE_DEFINITIONS).toHaveLength(4);
+    expect(WORKFLOW_TEMPLATE_LABELS['blueprint_hitl']).toBe('蓝图人审协同流');
+    expect(getWorkflowTemplateDefinition('viral_deslop').enablesDeslopByDefault).toBe(true);
+    expect(workflowTemplateSchema.safeParse('deconstruct_imitate').success).toBe(true);
+
+    expect(DEFAULT_WORKFLOW_SEGMENT_COUNT).toBe(3);
+    expect(MIN_WORKFLOW_SEGMENT_COUNT).toBe(2);
+    expect(MAX_WORKFLOW_SEGMENT_COUNT).toBe(4);
+  });
+
+  it('导出模板 / 蓝图 / 去味报告与 HITL 请求 Schema', () => {
+    expect(workflowTemplateDefinitionSchema).toBeDefined();
+    expect(workflowTemplatesResponseSchema).toBeDefined();
+    expect(chapterBlueprintSchema).toBeDefined();
+    expect(workflowDeslopReportSchema).toBeDefined();
+    expect(updateWorkflowStepBlueprintSchema).toBeDefined();
+    expect(approveWorkflowRunSchema).toBeDefined();
+    expect(API_ERROR_HTTP_STATUS.REFERENCE_BLUEPRINT_REQUIRED).toBe(409);
+  });
+
+  it('导出确定性 AI 套话扫描器', () => {
+    expect(DEFAULT_AI_CLICHE_PATTERNS.length).toBeGreaterThanOrEqual(36);
+    const result = scanAiCliches('他不由得深吸一口气，空气中弥漫着诡异。');
+    expect(result.totalMatches).toBeGreaterThan(0);
+    expect(result.aiFlavorScore).toBeLessThan(100);
+    expect(scanAiCliches('').aiFlavorScore).toBe(100);
   });
 });

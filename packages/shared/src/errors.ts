@@ -81,6 +81,8 @@ export const API_ERROR_CODES = {
   REFERENCE_BLUEPRINT_NOT_FOUND: 'REFERENCE_BLUEPRINT_NOT_FOUND',
   /** 参考书导入载荷非法（编码/压缩包/CSV/空内容） */
   REFERENCE_IMPORT_INVALID: 'REFERENCE_IMPORT_INVALID',
+  /** 拆书仿写模板缺少可用的参考拆书蓝图（未显式指定且书籍未绑定） */
+  REFERENCE_BLUEPRINT_REQUIRED: 'REFERENCE_BLUEPRINT_REQUIRED',
 } as const;
 
 export type ApiErrorCode = keyof typeof API_ERROR_CODES;
@@ -133,6 +135,7 @@ export const API_ERROR_HTTP_STATUS: Record<ApiErrorCode, number> = {
   REFERENCE_CHAPTER_NOT_FOUND: 404,
   REFERENCE_BLUEPRINT_NOT_FOUND: 404,
   REFERENCE_IMPORT_INVALID: 400,
+  REFERENCE_BLUEPRINT_REQUIRED: 409,
 };
 
 /** 字段级校验问题（由 ZodError.issues 投影而来，路径用 `.` 连接）。 */
