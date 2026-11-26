@@ -100,6 +100,48 @@ const TOTALS_ROW = {
   total_output_tokens: 2200,
 };
 
+/** 合法拆书蓝图（`referenceBlueprintDataSchema` 100% 通过）。 */
+const REFERENCE_BLUEPRINT_FIXTURE = {
+  goldenThreeChapters: {
+    openingHook: '开局三行内出现强冲突',
+    chapter1Goal: '交代困境并抛出追读悬念',
+    chapter2Goal: '首次反打与爽点兑现',
+    chapter3Goal: '完成首个闭环并升级矛盾',
+    pacingCurve: '紧张 → 短暂喘息 → 再次加压',
+  },
+  styleDna: {
+    pov: '第三人称限制视角',
+    sentenceRhythm: '短句为主，关键处单句成段',
+    dialogueRatio: '对话约 40%',
+    emotionalTone: '冷峻中带热血',
+    signatureTechniques: ['信息差反打', '章末悬念'],
+    forbiddenCliches: ['倒吸一口凉气', '眼中闪过一丝精芒'],
+  },
+  conflictPattern: {
+    coreLoop: '轻视 → 压制 → 反打 → 升级',
+    hookDensity: '每章 2–3 个钩子',
+    payoffStyle: '每两章兑现一次小爽点',
+    cliffhangerFormula: '底牌即将揭开前断章',
+  },
+  characterArchetypes: [
+    {
+      roleType: '开局被低估的少年',
+      traits: '隐忍、算计精准',
+      dynamicWithProtagonist: '镜像对照，推动主角自证',
+    },
+  ],
+  promptDirective: '全程短句推进，严守每章两钩一章末悬念，严禁出现原文套话。',
+};
+
+/** 绑定查询返回行（默认合法） */
+const BLUEPRINT_ROW = {
+  title: '爆款样板书',
+  platform_flavor: 'fanqie',
+  genre: '都市',
+  summary: '拆书总览',
+  blueprint_json: REFERENCE_BLUEPRINT_FIXTURE,
+};
+
 describe('createPgWorkflowStore', () => {
   it('loadRunWithSteps：解析 config_json、numeric 与时间列，步骤按 step_index 升序', async () => {
     const { pool, calls } = createFakePool((sql) => {
@@ -511,6 +553,136 @@ describe('createPgWorkflowStore', () => {
 
     await expect(store.loadChapterContextData(BOOK_ID, CHAPTER_ID)).rejects.toMatchObject({
       code: API_ERROR_CODES.CHAPTER_NOT_FOUND,
+    });
+  });
+
+  it('loadChapterContextData：读取 book_reference_bindings JOIN reference_blueprints 并归一化蓝图', async () => {
+    const { pool, calls } = createFakePool((sql) => {
+      if (sql.startsWith('SELECT title, genre, synopsis, target_chapter_words FROM books')) {
+        return [{ title: '测试之书', genre: '玄幻', synopsis: '简介', target_chapter_words: 3000 }];
+      }
+      if (sql.startsWith('SELECT id, title, volume_id')) {
+        return [
+          {
+            id: CHAPTER_ID,
+            title: '第1章 初入江湖',
+            volume_id: null,
+            sort_order: 0,
+            content_text: '',
+            status: 'outline',
+          },
+        ];
+      }
+      if (sql.startsWith('SELECT b.title, b.platform_flavor')) {
+        return [
+          {
+            title: ' 爆款样板书 ',
+            platform_flavor: 'fanqie',
+            genre: ' 都市 ',
+            summary: ' 拆书总览 ',
+            blueprint_json: REFERENCE_BLUEPRINT_FIXTURE,
+          },
+        ];
+      }
+      return [];
+    });
+    const store = createPgWorkflowStore(pool);
+
+    const context = await store.loadChapterContextData(BOOK_ID, CHAPTER_ID);
+
+    expect(context.referenceBlueprint).toEqual({
+      title: ' 爆款样板书 ',
+      platformFlavor: 'fanqie',
+      genre: '都市',
+      summary: '拆书总览',
+      blueprint: REFERENCE_BLUEPRINT_FIXTURE,
+    });
+
+    // 绑定查询必须使用 design.md 第 3 节的 JOIN 形态与 book_id 参数化绑定
+    const blueprintCall = calls.find((call) => call.text.includes('book_reference_bindings'));
+    expect(normalizeSql(blueprintCall?.text ?? '')).toContain(
+      'FROM book_reference_bindings r INNER JOIN reference_blueprints b ON b.id = r.blueprint_id WHERE r.book_id = $1::uuid',
+    );
+    expect(blueprintCall?.values).toEqual([BOOK_ID]);
+  });
+
+  it('loadChapterContextData：绑定脏蓝图 / 未知平台风味时安全降级（横幅不阻断整批）', async () => {
+    const cases = [
+      // 未绑定：查询结果为空
+      { label: '未绑定', rows: [] as readonly QueryResultRow[] },
+      // 非对象 JSON：契约校验失败
+      { label: '脏 JSON 列', rows: [{ ...BLUEPRINT_ROW, blueprint_json: '"不是蓝图对象或非法 JSON"' }] },
+      // 结构缺失：契约校验失败
+      { label: '结构缺失', rows: [{ ...BLUEPRINT_ROW, blueprint_json: { goldenThreeChapters: {} } }] },
+      // 非法 JSON 字符串：解析失败
+      { label: '非法 JSON 字符串', rows: [{ ...BLUEPRINT_ROW, blueprint_json: '{not-json' }] },
+    ];
+
+    for (const item of cases) {
+      const { pool } = createFakePool((sql) => {
+        if (sql.startsWith('SELECT title, genre, synopsis, target_chapter_words FROM books')) {
+          return [{ title: '测试之书', genre: '', synopsis: '', target_chapter_words: 3000 }];
+        }
+        if (sql.startsWith('SELECT id, title, volume_id')) {
+          return [
+            {
+              id: CHAPTER_ID,
+              title: '第1章',
+              volume_id: null,
+              sort_order: 0,
+              content_text: '',
+              status: 'outline',
+            },
+          ];
+        }
+        if (sql.startsWith('SELECT b.title, b.platform_flavor')) return item.rows;
+        return [];
+      });
+      const store = createPgWorkflowStore(pool);
+
+      const context = await store.loadChapterContextData(BOOK_ID, CHAPTER_ID);
+
+      expect(context.referenceBlueprint, item.label).toBeNull();
+    }
+  });
+
+  it('loadChapterContextData：未知平台风味兜底为 other，genre / summary 为空时省略可选字段', async () => {
+    const { pool } = createFakePool((sql) => {
+      if (sql.startsWith('SELECT title, genre, synopsis, target_chapter_words FROM books')) {
+        return [{ title: '测试之书', genre: '', synopsis: '', target_chapter_words: 3000 }];
+      }
+      if (sql.startsWith('SELECT id, title, volume_id')) {
+        return [
+          {
+            id: CHAPTER_ID,
+            title: '第1章',
+            volume_id: null,
+            sort_order: 0,
+            content_text: '',
+            status: 'outline',
+          },
+        ];
+      }
+      if (sql.startsWith('SELECT b.title, b.platform_flavor')) {
+        return [
+          {
+            ...BLUEPRINT_ROW,
+            platform_flavor: 'unknown-platform',
+            genre: '   ',
+            summary: '',
+          },
+        ];
+      }
+      return [];
+    });
+    const store = createPgWorkflowStore(pool);
+
+    const context = await store.loadChapterContextData(BOOK_ID, CHAPTER_ID);
+
+    expect(context.referenceBlueprint).toEqual({
+      title: '爆款样板书',
+      platformFlavor: 'other',
+      blueprint: REFERENCE_BLUEPRINT_FIXTURE,
     });
   });
 });

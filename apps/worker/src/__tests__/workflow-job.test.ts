@@ -21,6 +21,7 @@ import {
   type BatchChapterWorkflowHooks,
   type BatchChapterWorkflowInput,
   type BatchChapterWorkflowResult,
+  type ContextReferenceBlueprintInput,
   type WorkflowRoleModelInput,
 } from '@fanxiaoshuo/agents';
 import { silentWorkerLogger } from '../logger.js';
@@ -57,6 +58,45 @@ const STEP2_ID = '66666666-6666-4666-8666-666666666666';
 const API_KEY = 'sk-unit-test-secret-key-0001';
 
 const DEFAULT_CONFIG: WorkflowRunConfig = workflowRunConfigSchema.parse({});
+
+/** 作品已绑定的拆书蓝图（透传断言用）。 */
+const REFERENCE_BLUEPRINT_FIXTURE: ContextReferenceBlueprintInput = {
+  title: '爆款样板书',
+  platformFlavor: 'fanqie',
+  genre: '都市',
+  summary: '拆书总览',
+  blueprint: {
+    goldenThreeChapters: {
+      openingHook: '开局三行内出现强冲突',
+      chapter1Goal: '交代困境并抛出追读悬念',
+      chapter2Goal: '首次反打与爽点兑现',
+      chapter3Goal: '完成首个闭环并升级矛盾',
+      pacingCurve: '紧张 → 短暂喘息 → 再次加压',
+    },
+    styleDna: {
+      pov: '第三人称限制视角',
+      sentenceRhythm: '短句为主，关键处单句成段',
+      dialogueRatio: '对话约 40%',
+      emotionalTone: '冷峻中带热血',
+      signatureTechniques: ['信息差反打', '章末悬念'],
+      forbiddenCliches: ['倒吸一口凉气', '眼中闪过一丝精芒'],
+    },
+    conflictPattern: {
+      coreLoop: '轻视 → 压制 → 反打 → 升级',
+      hookDensity: '每章 2–3 个钩子',
+      payoffStyle: '每两章兑现一次小爽点',
+      cliffhangerFormula: '底牌即将揭开前断章',
+    },
+    characterArchetypes: [
+      {
+        roleType: '开局被低估的少年',
+        traits: '隐忍、算计精准',
+        dynamicWithProtagonist: '镜像对照，推动主角自证',
+      },
+    ],
+    promptDirective: '全程短句推进，严守每章两钩一章末悬念，严禁出现原文套话。',
+  },
+};
 
 interface FakeRun {
   id: string;
@@ -896,5 +936,57 @@ describe('createWorkflowJobProcessor', () => {
     await expect(processor({ ...CONTEXT, data: { runId: 'not-a-uuid' } })).rejects.toMatchObject({
       code: API_ERROR_CODES.VALIDATION_ERROR,
     });
+  });
+
+  it('作品已绑定拆书蓝图时，逐章透传 referenceBlueprint 至单章工作流', async () => {
+    const contexts: Record<string, ChapterContextData> = {
+      [CH1_ID]: createContext(CH1_ID, '第1章', {
+        referenceBlueprint: REFERENCE_BLUEPRINT_FIXTURE,
+      }),
+      [CH2_ID]: createContext(CH2_ID, '第2章', {
+        referenceBlueprint: REFERENCE_BLUEPRINT_FIXTURE,
+      }),
+    };
+    const fake = createFakeStore({
+      run: createRun(),
+      steps: [createStep(0), createStep(1)],
+      contexts,
+    });
+    const runtime = createRuntime(async (input) => createResult(input));
+    const collector = createEventCollector();
+    const { processor } = createProcessor(fake.store, runtime, collector.publishEvent);
+
+    await processor(CONTEXT);
+
+    expect(runtime.calls).toHaveLength(2);
+    for (const call of runtime.calls) {
+      // showrunner 拆细纲与 writer 成文共用同一份蓝图（同一节奏 / 文风约束）
+      expect(call.referenceBlueprint).toEqual(REFERENCE_BLUEPRINT_FIXTURE);
+      expect(call.referenceBlueprint?.blueprint.styleDna.forbiddenCliches).toEqual([
+        '倒吸一口凉气',
+        '眼中闪过一丝精芒',
+      ]);
+    }
+  });
+
+  it('作品未绑定拆书蓝图（字段省略）时向工作流传入 null，行为与既有流水线一致', async () => {
+    const contexts: Record<string, ChapterContextData> = {
+      [CH1_ID]: createContext(CH1_ID, '第1章'),
+      [CH2_ID]: createContext(CH2_ID, '第2章', { referenceBlueprint: null }),
+    };
+    const fake = createFakeStore({
+      run: createRun(),
+      steps: [createStep(0), createStep(1)],
+      contexts,
+    });
+    const runtime = createRuntime(async (input) => createResult(input));
+    const collector = createEventCollector();
+    const { processor } = createProcessor(fake.store, runtime, collector.publishEvent);
+
+    await processor(CONTEXT);
+
+    expect(runtime.calls).toHaveLength(2);
+    expect(runtime.calls[0]?.referenceBlueprint).toBeNull();
+    expect(runtime.calls[1]?.referenceBlueprint).toBeNull();
   });
 });

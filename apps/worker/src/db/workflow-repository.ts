@@ -3,6 +3,8 @@ import {
   MAX_RECENT_SUMMARIES_COUNT,
   apiErrorCodeSchema,
   knowledgeCardCategorySchema,
+  referenceBlueprintDataSchema,
+  referencePlatformSchema,
   workflowModeSchema,
   workflowPauseReasonSchema,
   workflowRunConfigSchema,
@@ -24,6 +26,7 @@ import type {
   ContextKnowledgeCardInput,
   ContextPrevChapterInput,
   ContextRecentSummaryInput,
+  ContextReferenceBlueprintInput,
   ParsedExtractedSummary,
 } from '@fanxiaoshuo/agents';
 import type { Pool, QueryResultRow } from 'pg';
@@ -116,6 +119,11 @@ export interface ChapterContextData {
   readonly recentSummaries: readonly ContextRecentSummaryInput[];
   /** 紧邻上一章完整正文（无上一章为 null） */
   readonly prevChapter: ContextPrevChapterInput | null;
+  /**
+   * 作品已绑定的参考拆书蓝图（未绑定 / 脏数据一律为 `null`，绝不阻断整批运行）。
+   * 可选字段以保持对既有调用方与测试夹具的向后兼容。
+   */
+  readonly referenceBlueprint?: ContextReferenceBlueprintInput | null;
   readonly chapter: {
     readonly id: string;
     readonly title: string;
@@ -489,6 +497,17 @@ WHERE book_id = $1::uuid AND deleted_at IS NULL
 ORDER BY sort_order ASC, created_at ASC, id ASC
 `.trim();
 
+/**
+ * 作品绑定的参考拆书蓝图（`book_reference_bindings` 1:1 JOIN `reference_blueprints`）。
+ * 只取注入上下文所需的列，正文 / 样章数据一律不参与批量流水线加载。
+ */
+const SELECT_BOOK_REFERENCE_BLUEPRINT_SQL = `
+SELECT b.title, b.platform_flavor, b.genre, b.summary, b.blueprint_json
+FROM book_reference_bindings r
+INNER JOIN reference_blueprints b ON b.id = r.blueprint_id
+WHERE r.book_id = $1::uuid
+`.trim();
+
 const SELECT_SUMMARIES_SQL = `
 SELECT chapter_id, outline, summary, key_events
 FROM chapter_summaries
@@ -658,6 +677,14 @@ interface SummaryRow extends QueryResultRow {
   readonly key_events: unknown;
 }
 
+interface ReferenceBlueprintRow extends QueryResultRow {
+  readonly title: string;
+  readonly platform_flavor: string;
+  readonly genre: string;
+  readonly summary: string;
+  readonly blueprint_json: unknown;
+}
+
 interface LockedChapterRow extends QueryResultRow {
   readonly id: string;
   readonly title: string;
@@ -806,6 +833,49 @@ function parseErrorCode(value: string | null): ApiErrorCode | null {
   }
   const parsed = apiErrorCodeSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * 绑定蓝图归一化：任何脏数据（未知平台风味 / 非对象 JSON / 契约不满足）都安全降级为 `null`。
+ *
+ * 设计取舍：拆书蓝图只是「风格增强」，绝不允许因单条脏数据阻断整批写作。
+ */
+function parseReferenceBlueprint(
+  row: ReferenceBlueprintRow | undefined,
+): ContextReferenceBlueprintInput | null {
+  if (!row) {
+    return null;
+  }
+  const platform = referencePlatformSchema.safeParse(row.platform_flavor);
+  const rawBlueprint = parseJsonColumn(row.blueprint_json);
+  if (rawBlueprint === null) {
+    return null;
+  }
+  const blueprint = referenceBlueprintDataSchema.safeParse(rawBlueprint);
+  if (!blueprint.success) {
+    return null;
+  }
+  const genre = typeof row.genre === 'string' ? row.genre.trim() : '';
+  const summary = typeof row.summary === 'string' ? row.summary.trim() : '';
+  return {
+    title: typeof row.title === 'string' ? row.title : '',
+    platformFlavor: platform.success ? platform.data : 'other',
+    ...(genre.length > 0 ? { genre } : {}),
+    ...(summary.length > 0 ? { summary } : {}),
+    blueprint: blueprint.data,
+  };
+}
+
+/** `jsonb` 列在驱动层通常已是对象；兼容历史文本写入与解析失败。 */
+function parseJsonColumn(value: unknown): unknown {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  return value ?? null;
 }
 
 function parseMode(value: string): WorkflowMode {
@@ -1025,14 +1095,17 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
         throw new WorkerJobError('批量流水线目标书籍不存在或已删除。', 'BOOK_NOT_FOUND');
       }
 
-      const [outlineResult, cardResult, volumeResult, chapterResult, summaryResult] =
+      const [outlineResult, cardResult, volumeResult, chapterResult, summaryResult, blueprintResult] =
         await Promise.all([
           pool.query<BookOutlineRow>(SELECT_BOOK_OUTLINE_SQL, [bookId]),
           pool.query<CardRow>(SELECT_CARDS_SQL, [bookId]),
           pool.query<VolumeRow>(SELECT_VOLUMES_SQL, [bookId]),
           pool.query<ChapterRow>(SELECT_CHAPTERS_SQL, [bookId]),
           pool.query<SummaryRow>(SELECT_SUMMARIES_SQL, [bookId]),
+          pool.query<ReferenceBlueprintRow>(SELECT_BOOK_REFERENCE_BLUEPRINT_SQL, [bookId]),
         ]);
+
+      const referenceBlueprint = parseReferenceBlueprint(blueprintResult.rows[0]);
 
       const outlineRow = outlineResult.rows[0];
       const bookOutline: ContextBookOutlineInput | null = outlineRow
@@ -1107,6 +1180,7 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
         cards,
         recentSummaries: recentSummaries.slice(-MAX_RECENT_SUMMARIES_COUNT),
         prevChapter,
+        referenceBlueprint,
         chapter: {
           id: currentChapter.id,
           title: currentChapter.title,
