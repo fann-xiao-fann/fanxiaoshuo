@@ -115,6 +115,15 @@ import {
   workflowStepStatusSchema,
 } from '../index.js';
 import {
+  DEFAULT_REFERENCE_DECONSTRUCT_CHAPTERS,
+  MAX_REFERENCE_CATALOG_BATCH,
+  MAX_REFERENCE_CHAPTERS_PER_IMPORT,
+  MAX_REFERENCE_DECONSTRUCT_CHAPTERS,
+  MAX_REFERENCE_TEXT_BYTES,
+  REFERENCE_PLATFORMS,
+  REFERENCE_PLATFORM_LABELS,
+  REFERENCE_SOURCE_TYPES,
+  REFERENCE_SOURCE_TYPE_LABELS,
   TOOLBOX_CATEGORIES,
   TOOLBOX_CATEGORY_LABELS,
   TOOLBOX_OUTLINE_FIELDS,
@@ -124,8 +133,22 @@ import {
   USAGE_SCENE_LABELS,
   applyToolboxCardRequestSchema,
   applyToolboxOutlineRequestSchema,
+  bookReferenceBindingResponseSchema,
+  createReferenceBookSchema,
+  deconstructReferenceBookSchema,
   getToolboxToolDefinition,
+  importReferenceCatalogSchema,
+  importReferenceEpubSchema,
+  importReferenceTextSchema,
+  normalizeReferencePlatform,
+  parseReferenceCatalogCsv,
+  referenceBlueprintDataSchema,
+  referenceBlueprintDtoSchema,
+  referenceBookDetailSchema,
+  referenceBookListQuerySchema,
+  referenceBookSummarySchema,
   runToolboxRequestSchema,
+  splitReferenceTextChapters,
   toolboxOutputSchema,
   toolboxRunDetailSchema,
   toolboxRunListQuerySchema,
@@ -133,6 +156,8 @@ import {
   toolboxRunSummarySchema,
   toolboxToolDefinitionSchema,
   toolboxToolsResponseSchema,
+  updateBookReferenceBindingSchema,
+  updateReferenceBlueprintSchema,
   validateToolboxInputs,
 } from '../index.js';
 
@@ -347,9 +372,50 @@ describe('Change 5 创作工具盒契约 barrel 导出', () => {
     expect(validateToolboxInputs('book-pitch', {}).ok).toBe(false);
   });
 
-  it('全量 7 个用量场景标签可从 barrel 直接复用', () => {
-    expect(Object.keys(USAGE_SCENE_LABELS)).toHaveLength(7);
+  it('全量 8 个用量场景标签可从 barrel 直接复用', () => {
+    expect(Object.keys(USAGE_SCENE_LABELS)).toHaveLength(8);
     expect(USAGE_SCENES.toolboxRun).toBe('toolbox-run');
     expect(USAGE_SCENE_LABELS['toolbox-run']).toBe('创作工具盒');
+    expect(USAGE_SCENES.bookDeconstruct).toBe('book-deconstruct');
+    expect(USAGE_SCENE_LABELS['book-deconstruct']).toBe('AI 拆书');
+  });
+});
+
+describe('Change 6 参考书库契约 barrel 导出', () => {
+  it('导出参考书库领域枚举与中文展示名', () => {
+    expect(REFERENCE_PLATFORMS).toHaveLength(5);
+    expect(REFERENCE_SOURCE_TYPES).toHaveLength(4);
+    expect(REFERENCE_PLATFORM_LABELS.fanqie).toBe('番茄风味');
+    expect(REFERENCE_SOURCE_TYPE_LABELS.catalog_csv).toBe('书单导入');
+  });
+
+  it('导出参考书库安全上限常量', () => {
+    expect(MAX_REFERENCE_CHAPTERS_PER_IMPORT).toBe(200);
+    expect(MAX_REFERENCE_CATALOG_BATCH).toBe(100);
+    expect(MAX_REFERENCE_DECONSTRUCT_CHAPTERS).toBe(5);
+    expect(DEFAULT_REFERENCE_DECONSTRUCT_CHAPTERS).toBe(3);
+    expect(MAX_REFERENCE_TEXT_BYTES).toBe(4 * 1024 * 1024);
+  });
+
+  it('导出全部参考书库 Zod Schema', () => {
+    expect(referenceBookSummarySchema).toBeDefined();
+    expect(referenceBookDetailSchema).toBeDefined();
+    expect(referenceBookListQuerySchema).toBeDefined();
+    expect(referenceBlueprintDataSchema).toBeDefined();
+    expect(referenceBlueprintDtoSchema).toBeDefined();
+    expect(createReferenceBookSchema).toBeDefined();
+    expect(importReferenceTextSchema).toBeDefined();
+    expect(importReferenceEpubSchema).toBeDefined();
+    expect(importReferenceCatalogSchema).toBeDefined();
+    expect(deconstructReferenceBookSchema).toBeDefined();
+    expect(updateReferenceBlueprintSchema).toBeDefined();
+    expect(bookReferenceBindingResponseSchema).toBeDefined();
+    expect(updateBookReferenceBindingSchema).toBeDefined();
+  });
+
+  it('导出纯函数解析工具', () => {
+    expect(normalizeReferencePlatform('番茄小说')).toBe('fanqie');
+    expect(splitReferenceTextChapters('第一章 风起\n正文')).toHaveLength(1);
+    expect(parseReferenceCatalogCsv('书名\n某书').ok).toBe(true);
   });
 });

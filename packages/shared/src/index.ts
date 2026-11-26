@@ -7,6 +7,7 @@
 export * from './constants/agent-roles.js';
 export * from './constants/books.js';
 export * from './constants/book-bible.js';
+export * from './constants/library.js';
 export * from './constants/provider-protocols.js';
 export * from './constants/runtime.js';
 export * from './constants/toolbox.js';
@@ -15,6 +16,7 @@ export * from './constants/workflows.js';
 export * from './errors.js';
 
 export * from './utils/word-count.js';
+export * from './utils/reference-import.js';
 
 export * from './schemas/primitives.js';
 export * from './schemas/provider.js';
@@ -28,6 +30,7 @@ export * from './schemas/volume.js';
 export * from './schemas/chapter.js';
 export * from './schemas/chapter-revision.js';
 export * from './schemas/book-bible.js';
+export * from './schemas/library.js';
 export * from './schemas/ai-writer.js';
 export * from './schemas/toolbox.js';
 export * from './schemas/workflow.js';
