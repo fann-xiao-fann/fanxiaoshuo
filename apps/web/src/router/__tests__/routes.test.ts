@@ -20,11 +20,11 @@ describe('工作台路由壳', () => {
     expect(router.currentRoute.value.name).toBe('books');
   });
 
-  it('五个侧边导航入口均解析到已注册路由', () => {
+  it('六个侧边导航入口均解析到已注册路由', () => {
     const router = createTestRouter();
     const keys = NAV_ITEMS.map((item) => item.key);
 
-    expect(keys).toEqual(['/books', '/workflows', '/toolbox', '/models', '/runtime']);
+    expect(keys).toEqual(['/books', '/library', '/workflows', '/toolbox', '/models', '/runtime']);
 
     for (const key of keys) {
       const resolved = router.resolve(key);
@@ -97,7 +97,7 @@ describe('工作台路由壳', () => {
     expect(toolbox?.description).toContain('Schema 驱动');
   });
 
-  it('五大导航模块的路由描述均已去掉占位字样', () => {
+  it('六大导航模块的路由描述均已去掉占位字样', () => {
     const router = createTestRouter();
     const forbidden = ['Change', '规划', '占位', '待上线', '敬请期待'];
 
@@ -113,16 +113,41 @@ describe('工作台路由壳', () => {
     }
   });
 
-  it('五大完整能力页面均已注册完整视图组件', () => {
+  it('六大完整能力页面均已注册完整视图组件（零占位页）', () => {
     const router = createTestRouter();
 
-    for (const key of ['/books', '/workflows', '/toolbox', '/models', '/runtime']) {
+    for (const key of ['/books', '/library', '/workflows', '/toolbox', '/models', '/runtime']) {
       const resolved = router.resolve(key);
       const record = resolved.matched[resolved.matched.length - 1];
 
       expect(record).toBeDefined();
       expect(Object.keys(record?.components ?? {})).toContain('default');
     }
+  });
+
+  it('参考书库与拆书中心已上线并挂载导航元信息', async () => {
+    const router = createTestRouter();
+    const library = NAV_ITEMS.find((item) => item.key === '/library');
+
+    expect(library?.label).toBe('参考书库');
+    expect(library?.caption).toBe('Library');
+    expect(library?.description).toContain('AI 拆书');
+    expect(library?.description).toContain('合规');
+
+    expect(router.resolve('/library').name).toBe('library');
+
+    await router.push('/library');
+    expect(router.currentRoute.value.name).toBe('library');
+    expect(router.currentRoute.value.meta.navKey).toBe('/library');
+    expect(router.currentRoute.value.meta.title).toBe('参考书库');
+    expect(String(router.currentRoute.value.meta.description)).toContain('合规导入素材');
+    expect(String(router.currentRoute.value.meta.description)).toContain('风格复用');
+  });
+
+  it('参考书库路由位于书架之后、批量流水线之前', () => {
+    const keys = NAV_ITEMS.map((item) => item.key);
+    expect(keys.indexOf('/library')).toBe(keys.indexOf('/books') + 1);
+    expect(keys.indexOf('/library')).toBe(keys.indexOf('/workflows') - 1);
   });
 
   it('未知路径命中 404 回退路由而非白屏', async () => {

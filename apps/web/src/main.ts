@@ -7,6 +7,7 @@ import './styles/global.css';
 import './styles/books.css';
 import './styles/workflows.css';
 import './styles/toolbox.css';
+import './styles/library.css';
 
 const app = createApp(App);
 const pinia = createPinia();

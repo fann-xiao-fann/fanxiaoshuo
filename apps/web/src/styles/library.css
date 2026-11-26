@@ -1,0 +1,1005 @@
+/**
+ * 「梵小说」参考书库与拆书中心样式（`/library`）。
+ *
+ * 与 `toolbox.css` / `books.css` 共用 `global.css` 的 `--fx-*` 设计变量，
+ * 明暗两套主题自动适配；新增块统一 `fx-lib-*` 前缀，避免与其它模块串味。
+ */
+
+/* ── 合规提示条 ─────────────────────────────────────────────────────────── */
+.fx-lib-compliance {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-success-soft);
+  color: var(--fx-text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.fx-lib-compliance .n-icon {
+  margin-top: 2px;
+  color: var(--fx-success);
+  flex-shrink: 0;
+}
+
+/* ── KPI 概览 ───────────────────────────────────────────────────────────── */
+.fx-lib-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.fx-lib-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-elevated);
+}
+
+.fx-lib-kpi__label {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-kpi__value {
+  font-family: var(--fx-font-mono);
+  font-size: 18px;
+  font-weight: 640;
+  color: var(--fx-text-primary);
+}
+
+.fx-lib-kpi__value--accent {
+  color: var(--fx-accent);
+}
+
+/* ── 视图切换 ───────────────────────────────────────────────────────────── */
+.fx-lib-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--fx-bg-subtle);
+}
+
+.fx-lib-tabs__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--fx-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.fx-lib-tabs__item.is-active {
+  background: var(--fx-bg-surface);
+  color: var(--fx-text-primary);
+  box-shadow: var(--fx-shadow-soft);
+}
+
+.fx-lib-tabs__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--fx-accent-soft);
+  color: var(--fx-accent);
+  font-family: var(--fx-font-mono);
+  font-size: 10px;
+}
+
+/* ── 筛选栏 ─────────────────────────────────────────────────────────────── */
+.fx-lib-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+/* ── 书库双栏布局 ───────────────────────────────────────────────────────── */
+.fx-lib-layout {
+  display: grid;
+  grid-template-columns: 316px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1180px) {
+  .fx-lib-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.fx-lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-lg);
+  background: var(--fx-bg-subtle);
+  position: sticky;
+  top: 12px;
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+}
+
+.fx-lib-book-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fx-lib-book {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-surface);
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.fx-lib-book:hover {
+  border-color: var(--fx-border-strong);
+  transform: translateY(-1px);
+  box-shadow: var(--fx-shadow-soft);
+}
+
+.fx-lib-book.is-active {
+  border-color: var(--fx-accent);
+  box-shadow: 0 0 0 1px var(--fx-accent-soft) inset;
+}
+
+.fx-lib-book__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fx-lib-book__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--fx-text-primary);
+}
+
+.fx-lib-book__meta {
+  display: flex;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--fx-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fx-lib-book__stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--fx-text-secondary);
+}
+
+.fx-lib-main {
+  min-width: 0;
+}
+
+/* ── 参考书详情 ─────────────────────────────────────────────────────────── */
+.fx-lib-detail {
+  padding: 16px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-lg);
+  background: var(--fx-bg-surface);
+}
+
+.fx-lib-detail__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.fx-lib-detail__title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fx-lib-detail__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fx-lib-detail__title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--fx-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.fx-lib-detail__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-detail__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fx-lib-detail__synopsis {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--fx-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fx-lib-detail__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 14px;
+}
+
+@media (max-width: 1024px) {
+  .fx-lib-detail__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.fx-lib-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fx-lib-badges + .fx-lib-badges {
+  margin-top: 6px;
+}
+
+.fx-lib-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.fx-lib-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-sm);
+  background: var(--fx-bg-elevated);
+  min-width: 0;
+}
+
+.fx-lib-metric__label {
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-metric__value {
+  font-family: var(--fx-font-mono);
+  font-size: 12.5px;
+  color: var(--fx-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fx-lib-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+  min-width: 0;
+}
+
+.fx-lib-block__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fx-lib-block__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 660;
+  color: var(--fx-text-primary);
+}
+
+/* 章节目录 */
+.fx-lib-chapter-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.fx-lib-chapter-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-sm);
+  background: var(--fx-bg-surface);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.fx-lib-chapter-item:hover {
+  border-color: var(--fx-accent);
+  background: var(--fx-accent-soft);
+}
+
+.fx-lib-chapter-item__index {
+  flex-shrink: 0;
+  font-family: var(--fx-font-mono);
+  font-size: 10.5px;
+  color: var(--fx-accent);
+}
+
+.fx-lib-chapter-item__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fx-text-primary);
+}
+
+.fx-lib-chapter-item__words {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--fx-text-tertiary);
+}
+
+/* 已拆蓝图缩略列表 */
+.fx-lib-blueprint-mini-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.fx-lib-blueprint-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-sm);
+  background: var(--fx-bg-surface);
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.fx-lib-blueprint-mini:hover {
+  border-color: var(--fx-accent);
+  box-shadow: var(--fx-shadow-soft);
+}
+
+.fx-lib-blueprint-mini__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fx-lib-blueprint-mini__head strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fx-text-primary);
+}
+
+.fx-lib-blueprint-mini__summary {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fx-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fx-lib-blueprint-mini__meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: var(--fx-text-tertiary);
+}
+
+/* ── 单章阅读抽屉 ───────────────────────────────────────────────────────── */
+.fx-lib-reader__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--fx-text-primary);
+  min-width: 0;
+}
+
+.fx-lib-reader {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fx-lib-reader__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-reader__body {
+  padding: 14px 16px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+  font-size: 13px;
+  line-height: 1.95;
+  color: var(--fx-text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── 导入弹窗 ───────────────────────────────────────────────────────────── */
+.fx-lib-import {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fx-lib-import__tabs {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--fx-bg-subtle);
+  flex-wrap: wrap;
+}
+
+.fx-lib-import__tab {
+  flex: 1;
+  min-width: 120px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--fx-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.fx-lib-import__tab.is-active {
+  background: var(--fx-bg-surface);
+  color: var(--fx-text-primary);
+  box-shadow: var(--fx-shadow-soft);
+}
+
+.fx-lib-import__hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+
+.fx-lib-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-seg {
+  display: inline-flex;
+  gap: 3px;
+  margin-top: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--fx-bg-subtle);
+}
+
+.fx-lib-seg__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--fx-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fx-lib-seg__item.is-active {
+  background: var(--fx-bg-surface);
+  color: var(--fx-text-primary);
+  box-shadow: var(--fx-shadow-soft);
+}
+
+.fx-lib-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  margin-top: 12px;
+  padding: 22px 16px;
+  border: 1px dashed var(--fx-border-strong);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+  color: var(--fx-text-secondary);
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.fx-lib-drop:hover {
+  border-color: var(--fx-accent);
+  background: var(--fx-accent-soft);
+}
+
+.fx-lib-drop__input {
+  display: none;
+}
+
+.fx-lib-drop__title {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--fx-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.fx-lib-drop__hint {
+  font-size: 11px;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-chapters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.fx-lib-chapters__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fx-lib-chapter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+}
+
+.fx-lib-chapter-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* ── 拆书弹窗 ───────────────────────────────────────────────────────────── */
+.fx-lib-deconstruct {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fx-lib-deconstruct__book {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+  font-size: 13px;
+  color: var(--fx-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.fx-lib-deconstruct__chapters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fx-lib-deconstruct__chapter-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.fx-lib-deconstruct__chapter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-sm);
+  background: var(--fx-bg-surface);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.fx-lib-deconstruct__chapter.is-selected {
+  border-color: var(--fx-accent);
+  background: var(--fx-accent-soft);
+}
+
+.fx-lib-deconstruct__chapter-title {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fx-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 蓝图详情抽屉 ───────────────────────────────────────────────────────── */
+.fx-lib-blueprint {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fx-lib-blueprint__meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.fx-lib-blueprint__origin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-blueprint__section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--fx-border-color);
+}
+
+.fx-lib-golden {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.fx-lib-golden__card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-elevated);
+}
+
+.fx-lib-golden__card--hook {
+  border-color: var(--fx-accent);
+  background: var(--fx-accent-soft);
+}
+
+.fx-lib-golden__card p,
+.fx-lib-note p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.72;
+  color: var(--fx-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fx-lib-golden__label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-note {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px dashed var(--fx-border-strong);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+}
+
+.fx-lib-dna,
+.fx-lib-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.fx-lib-dna__row,
+.fx-lib-conflict__row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--fx-radius-sm);
+  background: var(--fx-bg-subtle);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fx-text-secondary);
+}
+
+.fx-lib-dna__label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-chip-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fx-lib-archetypes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.fx-lib-archetype {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-elevated);
+}
+
+.fx-lib-archetype__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fx-lib-archetype__traits,
+.fx-lib-archetype__dynamic {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.68;
+  color: var(--fx-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.fx-lib-archetype__dynamic {
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-drawer-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── 蓝图卡片网格 ───────────────────────────────────────────────────────── */
+.fx-lib-blueprint-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.fx-lib-blueprint-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-elevated);
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.fx-lib-blueprint-card:hover {
+  border-color: var(--fx-accent);
+  transform: translateY(-2px);
+  box-shadow: var(--fx-shadow-soft);
+}
+
+.fx-lib-blueprint-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.fx-lib-blueprint-card__head strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--fx-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.fx-lib-blueprint-card__summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fx-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fx-lib-blueprint-card__foot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: var(--fx-text-tertiary);
+}
+
+/* ── 写作工作区「参考风格蓝图」绑定栏 ───────────────────────────────────── */
+.fx-lib-bindbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--fx-border-color);
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-bg-subtle);
+}
+
+.fx-lib-bindbar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fx-lib-bindbar__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 620;
+  letter-spacing: 0.06em;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-lib-bindbar__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fx-lib-bindbar__hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--fx-text-tertiary);
+  overflow-wrap: anywhere;
+}

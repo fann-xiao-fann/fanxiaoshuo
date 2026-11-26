@@ -11,4 +11,5 @@ export * from './books';
 export * from './workflows';
 export * from './toolbox';
 export * from './book-bible';
+export * from './library';
 export * from './sse-client';

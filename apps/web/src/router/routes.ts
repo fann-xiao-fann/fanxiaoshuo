@@ -9,6 +9,12 @@ export const NAV_ITEMS = [
     description: '书库、卷章树与正文编辑',
   },
   {
+    key: '/library',
+    label: '参考书库',
+    caption: 'Library',
+    description: '合规导入素材与书单、AI 拆书蓝图与风格复用',
+  },
+  {
     key: '/workflows',
     label: '批量流水线',
     caption: 'Workflows',
@@ -76,6 +82,17 @@ export const routes: RouteRecordRaw[] = [
           description: '卷章目录树、TipTap 长文编辑器与历史版本快照',
           eyebrow: '书库',
           navKey: '/books',
+        } satisfies PageMeta,
+      },
+      {
+        path: 'library',
+        name: 'library',
+        component: () => import('@/views/LibraryView.vue'),
+        meta: {
+          title: '参考书库',
+          description: '合规导入素材与书单、AI 拆书蓝图与风格复用',
+          eyebrow: '素材',
+          navKey: '/library',
         } satisfies PageMeta,
       },
       {
