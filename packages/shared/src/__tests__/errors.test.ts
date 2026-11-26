@@ -224,3 +224,28 @@ describe('Change 6 参考书库 / AI 拆书专用错误码', () => {
     expect(apiErrorStatus('REFERENCE_IMPORT_INVALID')).toBeLessThan(500);
   });
 });
+
+describe('Change 7 工作流模板专用错误码', () => {
+  it('REFERENCE_BLUEPRINT_REQUIRED 字面量与值一致', () => {
+    expect(API_ERROR_CODES.REFERENCE_BLUEPRINT_REQUIRED).toBe('REFERENCE_BLUEPRINT_REQUIRED');
+  });
+
+  it('缺少参考蓝图返回 409（建章与写批次之前拒绝）', () => {
+    expect(API_ERROR_HTTP_STATUS.REFERENCE_BLUEPRINT_REQUIRED).toBe(409);
+    expect(apiErrorStatus('REFERENCE_BLUEPRINT_REQUIRED')).toBe(409);
+  });
+
+  it('可被统一 ApiError 响应体使用', () => {
+    expect(apiErrorCodeSchema.safeParse('REFERENCE_BLUEPRINT_REQUIRED').success).toBe(true);
+    expect(
+      apiErrorSchema.safeParse({
+        code: 'REFERENCE_BLUEPRINT_REQUIRED',
+        message: '拆书仿写模板需要先绑定参考拆书蓝图',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('新增错误码后错误码与状态映射仍无漂移', () => {
+    expect(Object.keys(API_ERROR_HTTP_STATUS).sort()).toEqual(Object.keys(API_ERROR_CODES).sort());
+  });
+});

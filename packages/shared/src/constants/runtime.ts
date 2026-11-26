@@ -67,6 +67,8 @@ export const USAGE_SCENES = {
   toolboxRun: 'toolbox-run',
   /** Change 6：AI 拆书（参考书库风格蓝图生成） */
   bookDeconstruct: 'book-deconstruct',
+  /** Change 7：定向去除 AI 腔套话的精修重写 */
+  chapterDeslop: 'chapter-deslop',
 } as const;
 
 export type UsageScene = (typeof USAGE_SCENES)[keyof typeof USAGE_SCENES];
@@ -85,6 +87,7 @@ export const USAGE_SCENE_LABELS = {
   'outline-plan': '细纲规划',
   'toolbox-run': '创作工具盒',
   'book-deconstruct': 'AI 拆书',
+  'chapter-deslop': '去 AI 味精修',
 } as const satisfies Record<UsageScene, string>;
 
 /** 场景展示名兜底：未知场景原样返回，避免前端渲染崩溃。 */

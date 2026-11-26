@@ -152,8 +152,8 @@ function buildRunOutput(): Record<string, unknown> {
 describe('Change 5 用量场景与中文标签', () => {
   it('USAGE_SCENES 新增 toolbox-run 且与既有场景不冲突', () => {
     expect(USAGE_SCENES.toolboxRun).toBe('toolbox-run');
-    // Change 6 追加 book-deconstruct 后累计 8 个互不重复的场景
-    expect(new Set(Object.values(USAGE_SCENES)).size).toBe(8);
+    // Change 6 追加 book-deconstruct、Change 7 追加 chapter-deslop 后累计 9 个互不重复的场景
+    expect(new Set(Object.values(USAGE_SCENES)).size).toBe(9);
   });
 
   it('USAGE_SCENE_LABELS 与 USAGE_SCENES 的真实取值 100% 键对齐', () => {
@@ -168,7 +168,7 @@ describe('Change 5 用量场景与中文标签', () => {
     }
   });
 
-  it('7 个场景的中文名称与设计文档一致', () => {
+  it('9 个场景的中文名称与设计文档一致', () => {
     expect(USAGE_SCENE_LABELS['connectivity-test']).toBe('一键测通');
     expect(USAGE_SCENE_LABELS['smoke-job']).toBe('冒烟任务');
     expect(USAGE_SCENE_LABELS['chapter-write']).toBe('章节成文');
@@ -176,6 +176,9 @@ describe('Change 5 用量场景与中文标签', () => {
     expect(USAGE_SCENE_LABELS['chapter-review']).toBe('审稿质检');
     expect(USAGE_SCENE_LABELS['outline-plan']).toBe('细纲规划');
     expect(USAGE_SCENE_LABELS['toolbox-run']).toBe('创作工具盒');
+    expect(USAGE_SCENE_LABELS['book-deconstruct']).toBe('AI 拆书');
+    expect(USAGE_SCENE_LABELS['chapter-deslop']).toBe('去 AI 味精修');
+    expect(USAGE_SCENES.chapterDeslop).toBe('chapter-deslop');
   });
 
   it('resolveUsageSceneLabel 对未知场景原样兜底', () => {

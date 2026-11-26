@@ -16,6 +16,7 @@ export * from './constants/workflows.js';
 export * from './errors.js';
 
 export * from './utils/word-count.js';
+export * from './utils/deslop.js';
 export * from './utils/reference-import.js';
 
 export * from './schemas/primitives.js';
