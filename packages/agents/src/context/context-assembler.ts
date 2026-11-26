@@ -18,7 +18,18 @@ import {
   type RecalledKnowledgeCard,
 } from './card-recall.js';
 import { estimateTokens } from './token-estimator.js';
+import {
+  formatReferenceBlueprintSection,
+  type ContextReferenceBlueprintInput,
+} from './reference-blueprint.js';
 import { buildActionTaskInstruction, buildChapterWriterSystemPrompt } from '../prompts/chapter-writer.js';
+
+/**
+ * 参考拆书蓝图上下文（纯函数渲染器与类型定义见 `./reference-blueprint.js`）。
+ * 从本模块再导出，保证 `@fanxiaoshuo/agents` 单一入口即可获取注入契约。
+ */
+export { formatReferenceBlueprintSection };
+export type { ContextReferenceBlueprintInput };
 
 /**
  * 预算感知的章节上下文组装器。
@@ -90,6 +101,11 @@ export interface AssembleChapterContextOptions {
 export interface AssembleChapterContextInput {
   readonly book: ContextBookInfo;
   readonly outline?: ContextBookOutlineInput | null;
+  /**
+   * 作品已绑定的参考拆书蓝图（可选，省略 / `null` 时行为与既有实现 100% 一致）。
+   * 注入后会在 `book-outline` 之后、`knowledge-cards` 之前生成预算感知分段。
+   */
+  readonly referenceBlueprint?: ContextReferenceBlueprintInput | null;
   readonly cards?: readonly ContextKnowledgeCardInput[];
   /** 前序章节摘要，按时间顺序从旧到新 */
   readonly recentSummaries?: readonly ContextRecentSummaryInput[];
@@ -137,6 +153,7 @@ export interface AssembledChapterContext {
 /** 分段稳定标识。 */
 const SECTION_KEYS = {
   outline: 'book-outline',
+  blueprint: 'reference-blueprint',
   cards: 'knowledge-cards',
   summaries: 'recent-summaries',
   prevTail: 'prev-chapter-tail',
@@ -147,6 +164,7 @@ const SECTION_KEYS = {
 /** 分段中文名（前端预览面板直接展示）。 */
 const SECTION_LABELS = {
   outline: '全书总大纲与世界观',
+  blueprint: '参考拆书蓝图',
   cards: '设定卡记忆',
   summaries: '前序章节摘要',
   prevTail: '上一章尾部衔接',
@@ -178,12 +196,15 @@ interface AssemblyState {
   currentBodyChars: number;
   /** 总大纲正文字符上限 */
   outlineChars: number;
+  /** 参考拆书蓝图正文字符上限（无蓝图时为 0） */
+  blueprintChars: number;
   truncation: {
     cards: boolean;
     summaries: boolean;
     prevTail: boolean;
     current: boolean;
     outline: boolean;
+    blueprint: boolean;
   };
 }
 
@@ -342,6 +363,37 @@ function buildOutlineBody(outline: ContextBookOutlineInput | null | undefined): 
   return bodyLines.join('\n');
 }
 
+/**
+ * 渲染参考拆书蓝图分段（未绑定蓝图返回 null）。
+ *
+ * 蓝图正文参与与总大纲相同的「字符预算 + 头部截断」机制：预算为 0 时保留一行
+ * 原创性护栏占位（避免模型误以为可以照搬参考作品），保证分段账本可解释。
+ */
+function renderBlueprintSection(
+  referenceBlueprint: ContextReferenceBlueprintInput | null | undefined,
+  blueprintChars: number,
+): { text: string; truncated: boolean } | null {
+  if (!referenceBlueprint) return null;
+
+  const heading = `## ${SECTION_LABELS.blueprint}`;
+  const body = formatReferenceBlueprintSection(referenceBlueprint);
+  if (!body.trim()) return null;
+
+  const fullLength = charLength(body);
+  if (blueprintChars <= 0) {
+    return {
+      text: `${heading}\n（参考拆书蓝图因上下文预算限制已省略；仍须保持原创，严禁照搬任何参考作品的人名、专有名词与桥段。）`,
+      truncated: true,
+    };
+  }
+
+  const kept = headOf(body, blueprintChars);
+  return {
+    text: `${heading}\n${kept}`,
+    truncated: blueprintChars < fullLength,
+  };
+}
+
 /** 渲染总大纲分段（正文为空返回 null）。 */
 function renderOutlineSection(
   outline: ContextBookOutlineInput | null | undefined,
@@ -393,6 +445,16 @@ function renderSnapshot(
         truncated: outlineSection.truncated || state.truncation.outline,
       });
     }
+  }
+
+  const blueprintSection = renderBlueprintSection(input.referenceBlueprint, state.blueprintChars);
+  if (blueprintSection) {
+    drafts.push({
+      key: SECTION_KEYS.blueprint,
+      label: SECTION_LABELS.blueprint,
+      text: blueprintSection.text,
+      truncated: blueprintSection.truncated || state.truncation.blueprint,
+    });
   }
 
   const cardsSection = renderCardsSection(state.cards, state.cardDetail);
@@ -517,7 +579,8 @@ function lastIndexWhere<T>(items: readonly T[], predicate: (item: T) => boolean)
  * 5. 从头部截断上一章尾部（保留最贴近本章的结尾）；
  * 6. 从头部截断当前章正文（保留最新尾部）；
  * 7. 截断总大纲尾部；
- * 8. 最后才移除核心置顶卡。
+ * 8. 截断参考拆书蓝图正文（风格规律晚于总大纲被裁剪）；
+ * 9. 最后才移除核心置顶卡。
  *
  * @returns 状态是否发生变化（`false` 表示已无可裁剪项）
  */
@@ -578,6 +641,12 @@ function shrinkOnce(state: AssemblyState): boolean {
     return true;
   }
 
+  if (state.blueprintChars > 0) {
+    state.blueprintChars = Math.floor(state.blueprintChars / 2);
+    state.truncation.blueprint = true;
+    return true;
+  }
+
   const corePinnedIndex = lastIndexWhere(state.cards, (entry) => entry.reason === 'pinned');
   if (corePinnedIndex >= 0) {
     state.cards.splice(corePinnedIndex, 1);
@@ -635,6 +704,9 @@ export function assembleChapterContext(
   const allSummaries = input.recentSummaries ?? [];
   const prevChapterBody = input.prevChapter?.contentText ?? '';
   const outlineFullBody = charLength(buildOutlineBody(input.outline) ?? '');
+  const blueprintFullBody = input.referenceBlueprint
+    ? charLength(formatReferenceBlueprintSection(input.referenceBlueprint))
+    : 0;
 
   const state: AssemblyState = {
     cardDetail: 'full',
@@ -649,12 +721,14 @@ export function assembleChapterContext(
         : Math.min(prevChapterTailChars, charLength(prevChapterBody)),
     currentBodyChars: charLength(chapterContent),
     outlineChars: outlineFullBody,
+    blueprintChars: blueprintFullBody,
     truncation: {
       cards: false,
       summaries: false,
       prevTail: false,
       current: false,
       outline: false,
+      blueprint: false,
     },
   };
 

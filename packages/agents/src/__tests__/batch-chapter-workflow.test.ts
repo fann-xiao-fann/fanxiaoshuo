@@ -9,6 +9,7 @@ import {
   type BatchChapterWorkflowHooks,
   type BatchChapterWorkflowInput,
   type BatchChapterWorkflowStageMeta,
+  type ContextReferenceBlueprintInput,
   type ResolvedModelConfig,
   type UsageLogRecordInput,
   type WorkflowRoleModelInput,
@@ -48,6 +49,39 @@ const ROLE_MODEL: WorkflowRoleModelInput = {
   config: BASE_CONFIG,
   temperature: 0.7,
   maxOutputTokens: 4_096,
+};
+
+/** 作品绑定的参考拆书蓝图（用于验证批量流水线的蓝图感知）。 */
+const REFERENCE_BLUEPRINT: ContextReferenceBlueprintInput = {
+  title: '星海旧梦',
+  platformFlavor: 'fanqie',
+  genre: '都市异能',
+  summary: '三章内完成两次小兑现。',
+  blueprint: {
+    goldenThreeChapters: {
+      openingHook: '开篇以失败的降落把主角推入绝境。',
+      chapter1Goal: '交代处境与旧案线索。',
+      chapter2Goal: '阻力升级并首次小兑现。',
+      chapter3Goal: '完成闭环并抬高悬念。',
+      pacingCurve: '钩子 → 加压 → 兑现 → 再钩子。',
+    },
+    styleDna: {
+      pov: '第三人称限知视角。',
+      sentenceRhythm: '短句推进，长句收束。',
+      dialogueRatio: '对话约占 40%。',
+      emotionalTone: '克制中带压迫感。',
+      signatureTechniques: ['动作替代情绪'],
+      forbiddenCliches: ['禁止「嘴角勾起一抹弧度」式笑容'],
+    },
+    conflictPattern: {
+      coreLoop: '轻视 → 压制 → 反打 → 升级。',
+      hookDensity: '每章 2–3 个钩子。',
+      payoffStyle: '小爽点每章兑现一次。',
+      cliffhangerFormula: '进展出现时引入新事实，制造两难。',
+    },
+    characterArchetypes: [],
+    promptDirective: '开篇 300 字内进入强冲突，章末用未完成动作收束。',
+  },
 };
 
 const FIRST_REVIEW_JSON = JSON.stringify({
@@ -364,5 +398,34 @@ describe(`Mastra 单章批量工作流（${BATCH_CHAPTER_WORKFLOW_ID}）`, () =>
     expect(stages).toEqual([]);
     expect(showrunner.doGenerateCalls).toHaveLength(0);
     expect(records).toHaveLength(0);
+  });
+
+  it('绑定参考拆书蓝图后 showrunner 拆细纲与 writer 成文均注入同一套蓝图规则', async () => {
+    const showrunner = createScriptedModel([OUTLINE_JSON]);
+    const writer = createScriptedModel(['修订后的正文：沈青梧提剑上山。']);
+    const { runtime, records } = createHarness();
+
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        referenceBlueprint: REFERENCE_BLUEPRINT,
+        config: { ...WORKFLOW_CONFIG, enableCritic: false, enableSummary: false },
+      }),
+      withOverrides({}, { showrunner, writer }),
+    );
+
+    expect(result.stoppedReason).toBeNull();
+    expect(result.plannedOutline).toContain('核心目标');
+    expect(records.map((record) => record.scene)).toEqual(['outline-plan', 'chapter-write']);
+
+    const outlinePrompt = JSON.stringify(showrunner.doGenerateCalls[0]?.prompt ?? []);
+    expect(outlinePrompt).toContain('参考拆书蓝图');
+    expect(outlinePrompt).toContain('番茄风味');
+    expect(outlinePrompt).toContain('严禁照搬原著人名');
+    expect(outlinePrompt).toContain('轻视 → 压制 → 反打 → 升级');
+
+    const writerPrompt = JSON.stringify(writer.doGenerateCalls[0]?.prompt ?? []);
+    expect(writerPrompt).toContain('参考拆书蓝图');
+    expect(writerPrompt).toContain('禁用套话');
+    expect(writerPrompt).toContain('开篇 300 字内进入强冲突');
   });
 });

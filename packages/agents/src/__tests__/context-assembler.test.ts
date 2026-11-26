@@ -7,6 +7,7 @@ import {
   assembleChapterContext,
   type AssembleChapterContextInput,
   type ContextKnowledgeCardInput,
+  type ContextReferenceBlueprintInput,
 } from '../index.js';
 
 /**
@@ -262,5 +263,129 @@ describe('assembleChapterContext 开关与条数', () => {
     expect(summariesSection?.preview).toContain('第1章 雨夜');
     expect(summariesSection?.preview).toContain('第2章 断剑');
     expect(summariesSection?.preview).not.toContain('序章 入山');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                          参考拆书蓝图上下文注入                             */
+/* -------------------------------------------------------------------------- */
+
+const REFERENCE_BLUEPRINT: ContextReferenceBlueprintInput = {
+  title: '星海旧梦',
+  platformFlavor: 'fanqie',
+  genre: '都市异能',
+  summary: '退役飞行员卷入跨越十年的旧案，三章内完成两次小兑现。',
+  blueprint: {
+    goldenThreeChapters: {
+      openingHook: '开篇以一场失败的降落把主角推入绝境。',
+      chapter1Goal: '交代主角处境与旧案线索。',
+      chapter2Goal: '阻力升级，首次小兑现。',
+      chapter3Goal: '完成第一个闭环并抬高悬念。',
+      pacingCurve: '钩子 → 加压 → 兑现 → 再钩子。',
+    },
+    styleDna: {
+      pov: '第三人称限知视角。',
+      sentenceRhythm: '短句推进动作，长句收束情绪。',
+      dialogueRatio: '对话约占 40%。',
+      emotionalTone: '克制中带压迫感。',
+      signatureTechniques: ['以具体动作替代情绪形容词', '章末以未完成动作收束'],
+      forbiddenCliches: ['禁止「嘴角勾起一抹弧度」式笑容', '禁止「空气仿佛凝固」式氛围套话'],
+    },
+    conflictPattern: {
+      coreLoop: '轻视 → 压制 → 反打 → 升级。',
+      hookDensity: '每章 2–3 个钩子。',
+      payoffStyle: '小爽点每章兑现一次。',
+      cliffhangerFormula: '进展出现时引入新事实，制造两难。',
+    },
+    characterArchetypes: [
+      {
+        roleType: '被低估的起步者',
+        traits: '观察力强，出手前先确认代价。',
+        dynamicWithProtagonist: '同侪竞合。',
+      },
+    ],
+    promptDirective: '开篇 300 字内进入强冲突，章末用未完成动作或新信息收束。',
+  },
+};
+
+describe('assembleChapterContext 参考拆书蓝图注入', () => {
+  it('未绑定（省略或 null）时不产生分段，行为与既有实现完全一致', () => {
+    const baseline = assembleChapterContext(buildInput());
+    const withNull = assembleChapterContext({ ...buildInput(), referenceBlueprint: null });
+
+    expect(withNull.sections.map((section) => section.key)).toEqual(
+      baseline.sections.map((section) => section.key),
+    );
+    expect(withNull.userPrompt).toBe(baseline.userPrompt);
+    expect(withNull.estimatedTokens).toBe(baseline.estimatedTokens);
+    expect(withNull.truncated).toBe(baseline.truncated);
+  });
+
+  it('在全书总大纲之后、设定卡之前注入，并计入分段账本与 Token 估算', () => {
+    const baseline = assembleChapterContext(buildInput({ maxContextTokens: 100_000 }));
+    const withBlueprint = assembleChapterContext({
+      ...buildInput({ maxContextTokens: 100_000 }),
+      referenceBlueprint: REFERENCE_BLUEPRINT,
+    });
+
+    expect(withBlueprint.sections.map((section) => section.key)).toEqual([
+      'book-outline',
+      'reference-blueprint',
+      'knowledge-cards',
+      'recent-summaries',
+      'prev-chapter-tail',
+      'current-chapter',
+      'instruction',
+    ]);
+
+    const section = withBlueprint.sections.find((entry) => entry.key === 'reference-blueprint');
+    expect(section?.label).toBe('参考拆书蓝图');
+    expect(section?.truncated).toBe(false);
+    expect(section?.estimatedTokens).toBeGreaterThan(0);
+    expect(section?.preview).toContain('番茄风味');
+    expect(section?.preview).toContain('严禁照搬原著人名');
+    expect(section?.preview).toContain('禁用套话');
+    expect(section?.preview).toContain('轻视 → 压制 → 反打 → 升级');
+    expect(section?.preview).toContain('开篇 300 字内进入强冲突');
+
+    expect(withBlueprint.truncated).toBe(false);
+    expect(withBlueprint.estimatedTokens).toBeGreaterThan(baseline.estimatedTokens);
+    expect(withBlueprint.systemPrompt).toBe(baseline.systemPrompt);
+    expect(withBlueprint.userPrompt).toContain('参考拆书蓝图');
+  });
+
+  it('预算紧张时按确定性顺序裁剪蓝图正文，并标记 truncated', () => {
+    const longDirective = `${'规则'.repeat(1_500)}`;
+    const baseInput = {
+      book: { title: '断剑问天', genre: '东方玄幻' },
+      cards: [],
+      recentSummaries: [],
+      prevChapter: null,
+      chapter: { title: '第一章 降落', contentText: '' },
+    } as const;
+    const referenceBlueprint = {
+      ...REFERENCE_BLUEPRINT,
+      blueprint: { ...REFERENCE_BLUEPRINT.blueprint, promptDirective: longDirective },
+    } as const;
+
+    // 先测算「无蓝图」时的系统提示词 + 固定分段用量，再只给出足够容纳蓝图开头的剩余预算，
+    // 从而可确定性地触发「蓝图正文被头部截断」而不会直接降级为省略占位。
+    const baseline = assembleChapterContext({
+      ...baseInput,
+      options: { action: 'continue', maxContextTokens: 100_000 },
+    });
+    const assembled = assembleChapterContext({
+      ...baseInput,
+      referenceBlueprint,
+      options: { action: 'continue', maxContextTokens: baseline.estimatedTokens + 200 },
+    });
+
+    const section = assembled.sections.find((entry) => entry.key === 'reference-blueprint');
+    expect(assembled.truncated).toBe(true);
+    expect(section?.truncated).toBe(true);
+    expect(section?.preview).toContain('参考拆书蓝图');
+    // 截断保留开头，原创性护栏与风格规律仍然可见
+    expect(section?.preview).toContain('严禁照搬原著人名');
+    expect(assembled.estimatedTokens).toBeLessThanOrEqual(assembled.maxContextTokens);
   });
 });
