@@ -43,6 +43,13 @@
       "when": 1795676945783,
       "tag": "0005_curved_the_fallen",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795686304023,
+      "tag": "0006_clumsy_dragon_man",
+      "breakpoints": true
     }
   ]
 }

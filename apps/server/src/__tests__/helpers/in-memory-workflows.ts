@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { WorkflowEvent } from '@fanxiaoshuo/shared';
 import type { Unsubscribe, WorkflowEventBus, WorkflowQueue, WorkflowQueueEnqueueResult } from '../../queue/types.js';
 import type {
+  ApproveWorkflowRunRecordInput,
   CreateWorkflowRunRecordInput,
   ResumeWorkflowRunRecordInput,
   WorkflowRunDetailRecord,
@@ -22,7 +23,10 @@ import type {
  * - `resume`：仅重置 `failed` / `skipped` 步骤，**completed 步骤原样保留**；
  * - `cancel`：`queued` / `paused` 立即收敛为 `cancelled` 并把未完成步骤置 `skipped`，
  *   `running` 仅置 `cancelRequested`；
- * - `retryStep`：仅重置指定 `failed` 步骤并递减 `failedSteps`。
+ * - `retryStep`：仅重置指定 `failed` 步骤并递减 `failedSteps`；
+ * - `updateStepBlueprint`：仅改写目标步骤的 `blueprint`；
+ * - `approveRun`：单事务置 `blueprintApproved` / `approvedAt` / `queued`，
+ *   未完成步骤复位为 `pending(idle)` 并**保留 `blueprint`**。
  */
 
 export interface InMemoryWorkflowState {
@@ -85,6 +89,9 @@ export function createInMemoryWorkflowRepositories(options: {
       const filtered = [...runMap.values()]
         .filter((run) => (filter.bookId === undefined ? true : run.bookId === filter.bookId))
         .filter((run) => (filter.status === undefined ? true : run.status === filter.status))
+        .filter((run) =>
+          filter.template === undefined ? true : run.template === filter.template,
+        )
         .sort(
           (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id),
         );
@@ -113,7 +120,10 @@ export function createInMemoryWorkflowRepositories(options: {
         bookTitle,
         mode: input.mode,
         status: 'queued',
+        template: input.template,
         config: input.config,
+        blueprintApproved: false,
+        approvedAt: null,
         totalSteps: input.steps.length,
         completedSteps: 0,
         failedSteps: 0,
@@ -146,6 +156,8 @@ export function createInMemoryWorkflowRepositories(options: {
         criticPassed: null,
         criticSummary: null,
         criticIssues: [],
+        blueprint: null,
+        deslopReport: null,
         outputWordCount: 0,
         inputTokens: 0,
         outputTokens: 0,
@@ -219,7 +231,11 @@ export function createInMemoryWorkflowRepositories(options: {
       if (!current) {
         return null;
       }
-      if (current.status === 'queued' || current.status === 'paused') {
+      if (
+        current.status === 'queued' ||
+        current.status === 'paused' ||
+        current.status === 'awaiting_approval'
+      ) {
         updateSteps(
           runId,
           (step) => step.status === 'pending' || step.status === 'failed',
@@ -265,6 +281,51 @@ export function createInMemoryWorkflowRepositories(options: {
         errorMessage: null,
         finishedAt: null,
         failedSteps: Math.max(0, current.failedSteps - 1),
+      });
+      return detailOf(runId);
+    },
+
+    async updateStepBlueprint(runId, stepId, blueprint) {
+      const target = (stepMap.get(runId) ?? []).find((step) => step.id === stepId);
+      if (!target) {
+        return null;
+      }
+      updateSteps(runId, (step) => step.id === stepId, { blueprint });
+      return (stepMap.get(runId) ?? []).find((step) => step.id === stepId) ?? null;
+    },
+
+    async approveRun(runId, input: ApproveWorkflowRunRecordInput) {
+      const current = runMap.get(runId);
+      if (!current) {
+        return null;
+      }
+      // 未完成步骤复位为待执行，**保留已生成 / 已人工编辑的 blueprint**。
+      updateSteps(
+        runId,
+        (step) =>
+          step.status === 'pending' ||
+          step.status === 'running' ||
+          step.status === 'failed',
+        {
+          status: 'pending',
+          stage: 'idle',
+          errorCode: null,
+          errorMessage: null,
+          finishedAt: null,
+        },
+      );
+      updateRun(runId, {
+        blueprintApproved: true,
+        approvedAt: input.approvedAt,
+        status: 'queued',
+        pauseRequested: false,
+        cancelRequested: false,
+        pauseReason: null,
+        errorCode: null,
+        errorMessage: null,
+        finishedAt: null,
+        failedSteps: 0,
+        ...(input.maxCostUsd === undefined ? {} : { maxCostUsd: input.maxCostUsd }),
       });
       return detailOf(runId);
     },
