@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { MockLanguageModelV4 } from 'ai/test';
-import type { AgentRole, WorkflowRunConfig, WorkflowStepStage } from '@fanxiaoshuo/shared';
+import type {
+  AgentRole,
+  ChapterBlueprint,
+  WorkflowRunConfig,
+  WorkflowStepStage,
+} from '@fanxiaoshuo/shared';
 import {
   BATCH_CHAPTER_WORKFLOW_ID,
   BudgetExceededError,
@@ -43,6 +48,11 @@ const WORKFLOW_CONFIG: WorkflowRunConfig = {
   enableSummary: true,
   maxContextTokens: 4_000,
   instruction: '',
+  template: 'standard',
+  referenceBlueprintId: null,
+  platformFlavor: null,
+  enableDeslop: false,
+  segmentCount: 3,
 };
 
 const ROLE_MODEL: WorkflowRoleModelInput = {
@@ -110,6 +120,36 @@ const OUTLINE_JSON = JSON.stringify({
   outline:
     '核心目标：沈青梧上山问剑并遭遇第一次败北\n主要冲突：内门师兄以境界压人\n推进节拍：上山 → 交锋 → 败北 → 悟招\n章末钩子：断剑在夜里自行鸣响',
 });
+
+/** `blueprint_hitl` / `deconstruct_imitate` 的结构化蓝图输出（3 拍）。 */
+const BLUEPRINT_JSON = JSON.stringify({
+  chapterGoal: '在本章结束前迫使沈青梧当众接下生死状',
+  sceneBeats: [
+    '起势：沈青梧在演武台被内门师兄逼迫签下生死状。',
+    '升级：对方以境界压人，沈青梧当众受辱，左肩骨裂。',
+    '留钩：断剑在夜里自行鸣响，剑身浮出第二个名字。',
+  ],
+  coreConflict: '沈青梧与内门师兄的实力与辈分差距',
+  turningPoint: '长老当众读出断剑的旧案记录',
+  foreshadowingHooks: ['埋设：断剑上的缺口', '回收：旧案卷宗的签名'],
+  characterStates: ['沈青梧：左肩骨裂，心境转冷'],
+  endingHook: '断剑在夜里自行鸣响，剑身浮出第二个名字',
+});
+
+/** 作者在线编辑后的蓝图（用于验证 Phase B 严格按确认蓝图成文）。 */
+const EDITED_BLUEPRINT: ChapterBlueprint = {
+  chapterGoal: '本章必须让沈青梧失去山门庇护',
+  sceneBeats: [
+    '起势：作者改写——长老当众撕掉生死状。',
+    '升级：内门师兄转而指控沈青梧偷学禁术。',
+    '留钩：作者改写钩子——断剑浮出第二个名字。',
+  ],
+  coreConflict: '山门高层需要一个替罪之人',
+  turningPoint: '作者改写转折——长老当众撕掉生死状',
+  foreshadowingHooks: ['埋设：禁术拓本的墨迹'],
+  characterStates: ['沈青梧：被逐出内门，心境转冷'],
+  endingHook: '作者改写钩子——断剑浮出第二个名字',
+};
 
 /** 按调用顺序返回预设文本的 Mock 模型。 */
 function createScriptedModel(texts: readonly string[]): MockLanguageModelV4 {
@@ -427,5 +467,301 @@ describe(`Mastra 单章批量工作流（${BATCH_CHAPTER_WORKFLOW_ID}）`, () =>
     expect(writerPrompt).toContain('参考拆书蓝图');
     expect(writerPrompt).toContain('禁用套话');
     expect(writerPrompt).toContain('开篇 300 字内进入强冲突');
+  });
+});
+
+
+/* -------------------------------------------------------------------------- */
+/*              多模板编排：blueprint_hitl / deconstruct_imitate / viral_deslop */
+/* -------------------------------------------------------------------------- */
+
+describe('Mastra 单章批量工作流 · 多模板编排', () => {
+  it('blueprint_hitl Phase A（blueprint_only）只调 showrunner，产出蓝图并停在 blueprint_ready', async () => {
+    const showrunner = createScriptedModel([BLUEPRINT_JSON]);
+    const writer = createScriptedModel(['不应被调用']);
+    const lorekeeper = createScriptedModel([SUMMARY_JSON]);
+    const { runtime, records } = createHarness();
+
+    const stages: WorkflowStepStage[] = [];
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        phase: 'blueprint_only',
+        config: { ...WORKFLOW_CONFIG, template: 'blueprint_hitl' },
+      }),
+      withOverrides(
+        {
+          onStageChange: (stage) => {
+            stages.push(stage);
+          },
+        },
+        { showrunner, writer, lorekeeper },
+      ),
+    );
+
+    // 只经历规划 → 蓝图待审核，绝不进入成文 / 审稿 / 摘要 / 完成
+    expect(stages).toEqual(['planning', 'blueprint_ready']);
+
+    expect(result.stoppedReason).toBeNull();
+    expect(result.plannedBlueprint).not.toBeNull();
+    expect(result.plannedBlueprint?.sceneBeats).toHaveLength(3);
+    expect(result.plannedBlueprint?.turningPoint).toBe('长老当众读出断剑的旧案记录');
+    expect(result.plannedOutline).toContain('核心目标：在本章结束前迫使沈青梧当众接下生死状');
+    expect(result.plannedOutline).toContain('章末钩子：断剑在夜里自行鸣响');
+    expect(result.contentText).toBeNull();
+    expect(result.outputWordCount).toBe(0);
+    expect(result.criticReview).toBeNull();
+    expect(result.extractedSummary).toBeNull();
+    expect(result.deslopReport).toBeNull();
+
+    expect(showrunner.doGenerateCalls).toHaveLength(1);
+    expect(writer.doGenerateCalls).toHaveLength(0);
+    expect(lorekeeper.doGenerateCalls).toHaveLength(0);
+    expect(records.map((record) => record.scene)).toEqual(['outline-plan']);
+
+    // 提示词要求精确 3 拍并声明结构化字段契约
+    const showrunnerPrompt = JSON.stringify(showrunner.doGenerateCalls[0]?.prompt ?? []);
+    expect(showrunnerPrompt).toContain('3 条叙事节拍');
+    expect(showrunnerPrompt).toContain('sceneBeats');
+  });
+
+  it('blueprint_hitl Phase B（draft_from_blueprint）跳过 showrunner，严格按作者修改后的蓝图成文', async () => {
+    const showrunner = createScriptedModel(['不应被调用']);
+    const writer = createScriptedModel(['长老把生死状撕成两半，纸屑落在沈青梧脚边。']);
+    const critic = createScriptedModel([SECOND_REVIEW_JSON]);
+    const lorekeeper = createScriptedModel([SUMMARY_JSON]);
+    const { runtime, records } = createHarness();
+
+    const stages: WorkflowStepStage[] = [];
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        phase: 'draft_from_blueprint',
+        approvedBlueprint: EDITED_BLUEPRINT,
+        config: { ...WORKFLOW_CONFIG, template: 'blueprint_hitl', maxReworkRounds: 0 },
+      }),
+      withOverrides(
+        {
+          onStageChange: (stage) => {
+            stages.push(stage);
+          },
+        },
+        { showrunner, writer, critic, lorekeeper },
+      ),
+    );
+
+    // 跳过重规划：直接从成文开始
+    expect(stages).toEqual(['writing', 'reviewing', 'summarizing', 'done']);
+    expect(showrunner.doGenerateCalls).toHaveLength(0);
+
+    expect(result.plannedBlueprint).toEqual(EDITED_BLUEPRINT);
+    expect(result.plannedOutline).toContain('作者改写转折——长老当众撕掉生死状');
+    expect(result.plannedOutline).toContain('作者改写钩子——断剑浮出第二个名字');
+    expect(result.contentText).toContain('纸屑落在沈青梧脚边');
+    expect(result.deslopReport).toBeNull();
+
+    // writer 收到的细纲即作者确认后的蓝图
+    const writerPrompt = JSON.stringify(writer.doGenerateCalls[0]?.prompt ?? []);
+    expect(writerPrompt).toContain('作者改写转折——长老当众撕掉生死状');
+    expect(writerPrompt).toContain('作者改写钩子——断剑浮出第二个名字');
+    expect(writerPrompt).toContain('禁术拓本的墨迹');
+
+    expect(records.map((record) => record.scene)).toEqual([
+      'chapter-write',
+      'chapter-review',
+      'lore-extract',
+    ]);
+  });
+
+  it('deconstruct_imitate 按 3 拍串行起草并在 refining 阶段做衔接精修', async () => {
+    const showrunner = createScriptedModel([BLUEPRINT_JSON]);
+    const writer = createScriptedModel([
+      '第一拍正文。',
+      '第二拍正文。',
+      '第三拍正文。',
+      '精修后的整章正文。',
+    ]);
+    const { runtime, records } = createHarness();
+
+    const stages: WorkflowStepStage[] = [];
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        config: {
+          ...WORKFLOW_CONFIG,
+          template: 'deconstruct_imitate',
+          enableCritic: false,
+          enableSummary: false,
+          segmentCount: 3,
+        },
+      }),
+      withOverrides(
+        {
+          onStageChange: (stage) => {
+            stages.push(stage);
+          },
+        },
+        { showrunner, writer },
+      ),
+    );
+
+    expect(stages).toEqual(['planning', 'segmenting', 'refining', 'done']);
+    expect(result.stoppedReason).toBeNull();
+    expect(result.plannedBlueprint?.sceneBeats).toHaveLength(3);
+    expect(result.contentText).toBe('精修后的整章正文。');
+
+    // 细纲 1 次 + 分拍 3 次 + 精修 1 次
+    expect(showrunner.doGenerateCalls).toHaveLength(1);
+    expect(writer.doGenerateCalls).toHaveLength(4);
+    expect(records.map((record) => record.scene)).toEqual([
+      'outline-plan',
+      'chapter-write',
+      'chapter-write',
+      'chapter-write',
+      'chapter-write',
+    ]);
+    expect(records[3]?.role).toBe('writer');
+
+    // 第 2 拍只携带前文尾部与当前拍目标
+    const secondBeatPrompt = JSON.stringify(writer.doGenerateCalls[1]?.prompt ?? []);
+    expect(secondBeatPrompt).toContain('【本拍任务（第 2 拍）】');
+    expect(secondBeatPrompt).toContain('第一拍正文。');
+    expect(secondBeatPrompt).not.toContain('第二拍正文。');
+
+    const thirdBeatPrompt = JSON.stringify(writer.doGenerateCalls[2]?.prompt ?? []);
+    expect(thirdBeatPrompt).toContain('第二拍正文。');
+
+    // 精修输入为三拍拼接初稿
+    const refinePrompt = JSON.stringify(writer.doGenerateCalls[3]?.prompt ?? []);
+    expect(refinePrompt).toContain('3 拍初稿的衔接精修');
+    expect(refinePrompt).toContain('第一拍正文。');
+    expect(refinePrompt).toContain('第三拍正文。');
+  });
+
+  it('deconstruct_imitate 第 2 拍起草前触及预算上限时抛出 BudgetExceededError 并中止后续拍', async () => {
+    const showrunner = createScriptedModel([BLUEPRINT_JSON]);
+    const writer = createScriptedModel(['第一拍正文。', '第二拍正文。', '第三拍正文。']);
+    const { runtime } = createHarness();
+
+    const input = buildInput('full_pipeline', {
+      config: {
+        ...WORKFLOW_CONFIG,
+        template: 'deconstruct_imitate',
+        enableCritic: false,
+        enableSummary: false,
+        segmentCount: 3,
+      },
+      // 一次调用 $0.00045：细纲 + 第 1 拍后已花 $0.0009，第 2 拍前即被熔断
+      budget: { maxCostUsd: 0.00089, spentCostUsd: 0 },
+    });
+
+    let caught: unknown;
+    try {
+      await runtime.runBatchChapterWorkflow(input, withOverrides({}, { showrunner, writer }));
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(BudgetExceededError);
+    const budgetError = caught as BudgetExceededError;
+    expect(budgetError.code).toBe('BUDGET_EXCEEDED');
+    expect(budgetError.runId).toBe(input.runId);
+    expect(showrunner.doGenerateCalls).toHaveLength(1);
+    // 只写完第 1 拍，绝不产生第 2 / 3 拍与精修调用
+    expect(writer.doGenerateCalls).toHaveLength(1);
+  });
+
+  it('viral_deslop 命中 AI 套话后以 chapter-deslop 场景精修并记录前后对比报告', async () => {
+    const dirtyDraft = '他不由得深吸一口气，眼中闪过一丝慌乱，空气仿佛凝固。';
+    const cleanDraft = '他攥紧刀柄，掌心全是汗，喉结上下动了一下。';
+    const showrunner = createScriptedModel([OUTLINE_JSON]);
+    const writer = createScriptedModel([dirtyDraft, cleanDraft]);
+    const { runtime, records } = createHarness();
+
+    const stages: WorkflowStepStage[] = [];
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        config: {
+          ...WORKFLOW_CONFIG,
+          template: 'viral_deslop',
+          enableCritic: false,
+          enableSummary: false,
+        },
+      }),
+      withOverrides(
+        {
+          onStageChange: (stage) => {
+            stages.push(stage);
+          },
+        },
+        { showrunner, writer },
+      ),
+    );
+
+    expect(stages).toEqual(['planning', 'writing', 'deslopping', 'done']);
+    expect(result.contentText).toBe(cleanDraft);
+    expect(records.map((record) => record.scene)).toEqual([
+      'outline-plan',
+      'chapter-write',
+      'chapter-deslop',
+    ]);
+
+    expect(result.deslopReport).not.toBeNull();
+    expect(result.deslopReport?.applied).toBe(true);
+    expect(result.deslopReport?.beforeClicheCount).toBeGreaterThanOrEqual(4);
+    expect(result.deslopReport?.afterClicheCount).toBe(0);
+    expect(result.deslopReport?.scoreBefore).toBeLessThan(100);
+    expect(result.deslopReport?.scoreAfter).toBe(100);
+    expect(result.deslopReport?.matchedCliches).toEqual(
+      expect.arrayContaining(['不由得', '深吸一口气', '眼中闪过一丝', '空气仿佛凝固']),
+    );
+
+    // 去味提示词精确列出命中词表与平台风味约束
+    const deslopPrompt = JSON.stringify(writer.doGenerateCalls[1]?.prompt ?? []);
+    expect(deslopPrompt).toContain('「不由得」');
+    expect(deslopPrompt).toContain('「眼中闪过一丝」');
+    expect(deslopPrompt).toContain('番茄风味');
+    expect(deslopPrompt).toContain(dirtyDraft);
+
+    // 规划与成文阶段同样注入平台风味（未配置时回退番茄）
+    const planPrompt = JSON.stringify(showrunner.doGenerateCalls[0]?.prompt ?? []);
+    expect(planPrompt).toContain('番茄风味');
+    const writePrompt = JSON.stringify(writer.doGenerateCalls[0]?.prompt ?? []);
+    expect(writePrompt).toContain('番茄风味');
+  });
+
+  it('standard + enableDeslop 且正文零命中时只记录 applied=false 报告，不额外调用模型', async () => {
+    const showrunner = createScriptedModel([OUTLINE_JSON]);
+    const writer = createScriptedModel(['沈青梧把刀横在膝上，火折子亮了三次才点着。']);
+    const { runtime, records } = createHarness();
+
+    const stages: WorkflowStepStage[] = [];
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        config: {
+          ...WORKFLOW_CONFIG,
+          enableCritic: false,
+          enableSummary: false,
+          enableDeslop: true,
+        },
+      }),
+      withOverrides(
+        {
+          onStageChange: (stage) => {
+            stages.push(stage);
+          },
+        },
+        { showrunner, writer },
+      ),
+    );
+
+    expect(stages).toEqual(['planning', 'writing', 'done']);
+    expect(writer.doGenerateCalls).toHaveLength(1);
+    expect(records.map((record) => record.scene)).toEqual(['outline-plan', 'chapter-write']);
+    expect(result.deslopReport).toEqual({
+      applied: false,
+      beforeClicheCount: 0,
+      afterClicheCount: 0,
+      matchedCliches: [],
+      scoreBefore: 100,
+      scoreAfter: 100,
+    });
   });
 });

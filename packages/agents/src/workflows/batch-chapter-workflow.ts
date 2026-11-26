@@ -1,11 +1,20 @@
 import {
   API_ERROR_CODES,
   countNovelWords,
+  DEFAULT_TARGET_CHAPTER_WORDS,
+  DEFAULT_WORKFLOW_SEGMENT_COUNT,
+  MAX_WORKFLOW_SEGMENT_COUNT,
+  MIN_WORKFLOW_SEGMENT_COUNT,
+  scanAiCliches,
   USAGE_SCENES,
   type AgentRole,
+  type ChapterBlueprint,
+  type ReferencePlatform,
+  type WorkflowDeslopReport,
   type WorkflowMode,
   type WorkflowRunConfig,
   type WorkflowStepStage,
+  type WorkflowTemplate,
 } from '@fanxiaoshuo/shared';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
@@ -34,6 +43,16 @@ import {
   parseExtractedSummary,
   type ParsedExtractedSummary,
 } from '../prompts/chapter-writer.js';
+import {
+  buildDeslopPrompts,
+  buildPlatformFlavorDirective,
+  buildSegmentDraftPrompts,
+  buildSegmentRefinePrompts,
+  buildStandardSceneBeats,
+  buildStructuredBlueprintPrompts,
+  formatChapterBlueprintAsOutline,
+  parseStructuredBlueprint,
+} from '../prompts/workflow-templates.js';
 
 /**
  * 批量写书流水线的「单章 Mastra 工作流」。
@@ -52,6 +71,20 @@ import {
 
 /** Mastra 单章批量工作流固定 ID。 */
 export const BATCH_CHAPTER_WORKFLOW_ID = 'fanxiaoshuo-batch-chapter';
+
+/**
+ * 单章执行阶段（`blueprint_hitl` 两阶段门禁的驱动信号）：
+ * - `full`：常规全链路（默认值，Change 4 既有调用零改动）；
+ * - `blueprint_only`：Phase A，只产出结构化蓝图并停在 `blueprint_ready`，绝不发起正文调用；
+ * - `draft_from_blueprint`：Phase B，跳过 `showrunner` 重规划，严格按已确认蓝图成文。
+ */
+export type BatchChapterWorkflowPhase = 'full' | 'blueprint_only' | 'draft_from_blueprint';
+
+/** `viral_deslop` 模板未配置平台风味时的默认风味（番茄节奏）。 */
+const DEFAULT_VIRAL_PLATFORM_FLAVOR: ReferencePlatform = 'fanqie';
+
+/** 去 AI 味报告里展示的命中套话条数上限（与共享契约一致）。 */
+const MAX_DESLOP_MATCHED_CLICHES = 30;
 
 /* -------------------------------------------------------------------------- */
 /*                                业务契约类型                                 */
@@ -102,6 +135,16 @@ export interface BatchChapterWorkflowInput {
   readonly prevChapter?: ContextPrevChapterInput | null;
   readonly chapter: BatchChapterWorkflowChapterInput;
   readonly config: WorkflowRunConfig;
+  /**
+   * 单章执行阶段（可省，默认 `full`）。
+   * `blueprint_hitl` 由 Worker 分两阶段驱动：先 `blueprint_only`，作者批准后再 `draft_from_blueprint`。
+   */
+  readonly phase?: BatchChapterWorkflowPhase;
+  /**
+   * 已人工审核（可能已在线修改）的章节蓝图。
+   * 仅 `draft_from_blueprint` 阶段生效：直接作为成文骨架，不再花一次 `showrunner` 调用重规划。
+   */
+  readonly approvedBlueprint?: ChapterBlueprint | null;
   readonly models: BatchChapterWorkflowModels;
   readonly budget?: BatchChapterWorkflowBudget;
 }
@@ -134,11 +177,15 @@ export interface BatchChapterWorkflowHooks {
 export interface BatchChapterWorkflowOutput {
   readonly stoppedReason: 'paused' | 'cancelled' | null;
   readonly plannedOutline: string | null;
+  /** 结构化章节蓝图（`blueprint_hitl` / `deconstruct_imitate` 产出，其余模板为 null） */
+  readonly plannedBlueprint: ChapterBlueprint | null;
   readonly contentText: string | null;
   readonly outputWordCount: number;
   readonly reworkCount: number;
   readonly criticReview: ParsedCriticReview | null;
   readonly extractedSummary: ParsedExtractedSummary | null;
+  /** 去 AI 味前后对比报告（未开启去味或正文为空时为 null） */
+  readonly deslopReport: WorkflowDeslopReport | null;
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly estimatedCostUsd: number;
@@ -180,10 +227,12 @@ export interface BatchChapterRunState {
   readonly initialSpentCostUsd: number;
   stoppedReason: 'paused' | 'cancelled' | null;
   plannedOutline: string | null;
+  plannedBlueprint: ChapterBlueprint | null;
   contentText: string | null;
   reworkCount: number;
   criticReview: ParsedCriticReview | null;
   extractedSummary: ParsedExtractedSummary | null;
+  deslopReport: WorkflowDeslopReport | null;
   inputTokens: number;
   outputTokens: number;
   /** 本次运行累计产生的费用（不含 `initialSpentCostUsd`） */
@@ -282,15 +331,76 @@ function buildOutput(state: BatchChapterRunState): BatchChapterWorkflowOutput {
   return {
     stoppedReason: state.stoppedReason,
     plannedOutline: state.plannedOutline,
+    plannedBlueprint: state.plannedBlueprint,
     contentText: state.contentText,
     outputWordCount: countNovelWords(state.contentText ?? ''),
     reworkCount: state.reworkCount,
     criticReview: state.criticReview,
     extractedSummary: state.extractedSummary,
+    deslopReport: state.deslopReport,
     inputTokens: state.inputTokens,
     outputTokens: state.outputTokens,
     estimatedCostUsd: roundUsd(state.accruedCostUsd),
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            模板与阶段解析工具                               */
+/* -------------------------------------------------------------------------- */
+
+/** 解析工作流模板（未传 / 历史配置回退 `standard`，保证 Change 4 行为零改动）。 */
+function resolveTemplate(input: BatchChapterWorkflowInput): WorkflowTemplate {
+  return input.config.template ?? 'standard';
+}
+
+/** 解析单章执行阶段（未传回退 `full`）。 */
+function resolvePhase(input: BatchChapterWorkflowInput): BatchChapterWorkflowPhase {
+  return input.phase ?? 'full';
+}
+
+/** 归一化叙事节拍数（防御历史配置 / 手写任务负载传越界值）。 */
+function resolveSegmentCount(input: BatchChapterWorkflowInput): number {
+  const raw = input.config.segmentCount;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_WORKFLOW_SEGMENT_COUNT;
+  }
+  return Math.min(
+    MAX_WORKFLOW_SEGMENT_COUNT,
+    Math.max(MIN_WORKFLOW_SEGMENT_COUNT, Math.round(raw)),
+  );
+}
+
+/** 解析平台风味（配置优先，其次回退绑定蓝图的平台）。 */
+function resolvePlatformFlavor(input: BatchChapterWorkflowInput): ReferencePlatform | null {
+  return input.config.platformFlavor ?? input.referenceBlueprint?.platformFlavor ?? null;
+}
+
+/** 拍平台风味转成最终使用的风味（`viral_deslop` 未配置时回退番茄）。 */
+function resolveDraftingFlavor(
+  input: BatchChapterWorkflowInput,
+  template: WorkflowTemplate,
+): ReferencePlatform | null {
+  const resolved = resolvePlatformFlavor(input);
+  if (template === 'viral_deslop') return resolved ?? DEFAULT_VIRAL_PLATFORM_FLAVOR;
+  return resolved;
+}
+
+/** 拼接额外写作指令（过滤空白段，保持先后顺序：用户指令在前，模板指令在后）。 */
+function composeInstruction(...parts: readonly string[]): string {
+  return parts
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .join('\n\n');
+}
+
+/** 解析分段成文使用的节拍数组（蓝图无节拍时按 `segmentCount` 确定性兜底）。 */
+function resolveSceneBeats(
+  blueprint: ChapterBlueprint,
+  segmentCount: number,
+): readonly string[] {
+  const beats = blueprint.sceneBeats.map((beat) => beat.trim()).filter((beat) => beat.length > 0);
+  if (beats.length > 0) return beats;
+  return buildStandardSceneBeats(segmentCount);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -363,6 +473,246 @@ export function createBatchChapterWorkflow(
     }
   }
 
+  /* ---------------------------------------------------------------------- */
+  /*                    多模板执行分支（Change 7）                            */
+  /* ---------------------------------------------------------------------- */
+
+  /** 分段起草一段的共享上下文（一拍与一拍之间只换节拍，不换世界观与细纲）。 */
+  interface SegmentDraftContext {
+    readonly baseSystemPrompt: string;
+    readonly baseUserPrompt: string;
+    /** 本章细纲文本（无结构化蓝图的 `write_chapters` 模式用它兜底成拍） */
+    readonly outline: string;
+    /** 整章目标字数（已解析过默认值） */
+    readonly targetWords: number;
+    readonly platformFlavor: ReferencePlatform | null;
+  }
+
+  /** 审稿返工循环的共享上下文。 */
+  interface ReviewLoopContext {
+    readonly baseSystemPrompt: string;
+    readonly baseUserPrompt: string;
+    readonly outline: string;
+    readonly contentText: string;
+    readonly targetWords: number | undefined;
+  }
+
+  /**
+   * `deconstruct_imitate`：按叙事节拍串行起草，再做一次衔接精修。
+   *
+   * 安全约束：
+   * - 每一拍模型调用前都过 `stopIfRequested`（暂停 / 取消立即收敛）并透传最新 `budgetContext`；
+   * - 每一拍只携带前文尾部 ~800 字，避免上下文随拍数线性膨胀；
+   * - 精修阶段意外空输出时回退到拼接初稿，绝不把正文写成空字符串。
+   *
+   * @returns 最终正文；`null` 表示已停止（已写内容保留在 `state.contentText`）
+   */
+  async function runSegmentedDraft(
+    state: BatchChapterRunState,
+    context: SegmentDraftContext,
+  ): Promise<string | null> {
+    const input = state.input;
+    const segmentCount = resolveSegmentCount(input);
+    const blueprint =
+      state.plannedBlueprint ??
+      parseStructuredBlueprint(context.outline, input.chapter.title, segmentCount);
+    const beats = resolveSceneBeats(blueprint, segmentCount);
+    // 节拍表与提示词内联的蓝图必须一致（蓝图节拍被标准化兜底时以最终节拍为准）。
+    const alignedBlueprint: ChapterBlueprint =
+      blueprint.sceneBeats.length === beats.length
+        ? blueprint
+        : { ...blueprint, sceneBeats: [...beats] };
+    const targetBeatWords = Math.max(1, Math.round(context.targetWords / beats.length));
+
+    await notifyStage(state, 'segmenting');
+
+    const parts: string[] = [];
+    for (let beatIndex = 0; beatIndex < beats.length; beatIndex += 1) {
+      if (await stopIfRequested(state)) return null;
+
+      const prompts = buildSegmentDraftPrompts({
+        baseSystemPrompt: context.baseSystemPrompt,
+        baseUserPrompt: context.baseUserPrompt,
+        blueprint: alignedBlueprint,
+        beatIndex,
+        totalBeats: beats.length,
+        beatDescription: beats[beatIndex] ?? '',
+        previousText: parts.join('\n\n'),
+        targetBeatWords,
+        referenceBlueprint: input.referenceBlueprint ?? null,
+        platformFlavor: context.platformFlavor,
+      });
+
+      const segment = (
+        await generateForRole(state, 'writer', USAGE_SCENES.chapterWrite, prompts)
+      ).trim();
+      if (segment) parts.push(segment);
+      state.contentText = parts.join('\n\n');
+    }
+
+    // 最后一拍写完后再检一次暂停 / 取消，避免已停止的批次继续花钱做精修。
+    if (await stopIfRequested(state)) return null;
+
+    const draftText = parts.join('\n\n');
+    await notifyStage(state, 'refining');
+
+    const refined = (
+      await generateForRole(
+        state,
+        'writer',
+        USAGE_SCENES.chapterWrite,
+        buildSegmentRefinePrompts({
+          baseSystemPrompt: context.baseSystemPrompt,
+          chapterTitle: input.chapter.title,
+          blueprint: alignedBlueprint,
+          draftText,
+          totalBeats: beats.length,
+          targetWords: context.targetWords,
+          platformFlavor: context.platformFlavor,
+        }),
+      )
+    ).trim();
+
+    const finalText = refined || draftText;
+    state.contentText = finalText;
+    return finalText;
+  }
+
+  /**
+   * 审稿返工循环（4 套模板共用）。
+   *
+   * @returns 最终正文；`null` 表示循环内被暂停 / 取消中断
+   */
+  async function runReviewLoop(
+    state: BatchChapterRunState,
+    context: ReviewLoopContext,
+  ): Promise<string | null> {
+    const input = state.input;
+    const maxReworkRounds = Math.max(0, input.config.maxReworkRounds);
+    let contentText = context.contentText;
+    let iterations = 0;
+
+    while (iterations < MAX_REVIEW_LOOP_ITERATIONS) {
+      iterations += 1;
+
+      if (await stopIfRequested(state)) return null;
+
+      await notifyStage(state, 'reviewing');
+
+      const rawReview = await generateForRole(
+        state,
+        'critic',
+        USAGE_SCENES.chapterReview,
+        buildChapterCriticPrompts({
+          bookTitle: input.book.title,
+          chapterTitle: input.chapter.title,
+          minPassScore: input.config.minPassScore,
+          bookOutline: input.bookOutline ?? null,
+          cards: input.cards ?? [],
+          recentSummaries: input.recentSummaries ?? [],
+          chapterOutline: context.outline || null,
+          contentText,
+          ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
+        }),
+      );
+
+      const review = parseCriticReview(rawReview, input.config.minPassScore);
+      state.criticReview = review;
+
+      if (review.passed) return contentText;
+      if (state.reworkCount >= maxReworkRounds) return contentText;
+      if (await stopIfRequested(state)) return null;
+
+      state.reworkCount += 1;
+      await notifyStage(state, 'reworking', {
+        reworkCount: state.reworkCount,
+        criticScore: review.score,
+      });
+
+      const reworkPrompts = buildChapterReworkPrompts({
+        baseSystemPrompt: context.baseSystemPrompt,
+        baseUserPrompt: context.baseUserPrompt,
+        previousDraft: contentText,
+        review,
+        round: state.reworkCount,
+        maxRounds: Math.max(1, maxReworkRounds),
+        chapterTitle: input.chapter.title,
+        ...(context.targetWords === undefined ? {} : { targetWords: context.targetWords }),
+      });
+
+      contentText = (
+        await generateForRole(state, 'writer', USAGE_SCENES.chapterWrite, reworkPrompts)
+      ).trim();
+      state.contentText = contentText;
+    }
+
+    return contentText;
+  }
+
+  /**
+   * 去 AI 味定向精修（`viral_deslop` 强制 / `enableDeslop` 显式开启）。
+   *
+   * 流程：`scanAiCliches` 前置扫描 → `deslopping` 阶段定向重写 → 复扫生成前后对比报告。
+   * 扫描零命中且非 `viral_deslop` 时只记录 `applied: false` 的报告，不白花一次模型调用。
+   */
+  async function runDeslopPass(
+    state: BatchChapterRunState,
+    template: WorkflowTemplate,
+  ): Promise<void> {
+    const input = state.input;
+    const enabled = input.config.enableDeslop === true || template === 'viral_deslop';
+    if (!enabled || state.stoppedReason !== null) return;
+
+    const contentText = (state.contentText ?? '').trim();
+    if (!contentText) return;
+
+    const forbiddenCliches = input.referenceBlueprint?.blueprint?.styleDna?.forbiddenCliches ?? [];
+    const platformFlavor = resolveDraftingFlavor(input, template);
+    const beforeScan = scanAiCliches(contentText, forbiddenCliches);
+
+    if (beforeScan.totalMatches === 0 && template !== 'viral_deslop') {
+      state.deslopReport = {
+        applied: false,
+        beforeClicheCount: 0,
+        afterClicheCount: 0,
+        matchedCliches: [],
+        scoreBefore: beforeScan.aiFlavorScore,
+        scoreAfter: beforeScan.aiFlavorScore,
+      };
+      return;
+    }
+
+    if (await stopIfRequested(state)) return;
+    await notifyStage(state, 'deslopping');
+
+    const rewritten = (
+      await generateForRole(
+        state,
+        'writer',
+        USAGE_SCENES.chapterDeslop,
+        buildDeslopPrompts({
+          chapterTitle: input.chapter.title,
+          contentText,
+          matchedCliches: beforeScan.uniqueCliches,
+          extraForbidden: forbiddenCliches,
+          platformFlavor,
+        }),
+      )
+    ).trim();
+
+    if (rewritten) state.contentText = rewritten;
+
+    const afterScan = scanAiCliches(state.contentText ?? '', forbiddenCliches);
+    state.deslopReport = {
+      applied: true,
+      beforeClicheCount: beforeScan.totalMatches,
+      afterClicheCount: afterScan.totalMatches,
+      matchedCliches: beforeScan.uniqueCliches.slice(0, MAX_DESLOP_MATCHED_CLICHES),
+      scoreBefore: beforeScan.aiFlavorScore,
+      scoreAfter: afterScan.aiFlavorScore,
+    };
+  }
+
   const planOutlineStep = createStep({
     id: 'plan-outline',
     inputSchema: workflowInputSchema,
@@ -375,23 +725,85 @@ export function createBatchChapterWorkflow(
         initialSpentCostUsd: input.budget?.spentCostUsd ?? 0,
         stoppedReason: null,
         plannedOutline: null,
+        plannedBlueprint: null,
         contentText: null,
         reworkCount: 0,
         criticReview: null,
         extractedSummary: null,
+        deslopReport: null,
         inputTokens: 0,
         outputTokens: 0,
         accruedCostUsd: 0,
         failure: null,
       };
 
+      const template = resolveTemplate(input);
+      const phase = resolvePhase(input);
+
+      // `blueprint_hitl` 第二阶段：作者已在线确认（可能已修改）蓝图，直接采用，
+      // 绝不重复调用 `showrunner` 重规划，也不额外花钱。
+      if (phase === 'draft_from_blueprint') {
+        const approved = input.approvedBlueprint ?? null;
+        if (approved) {
+          state.plannedBlueprint = approved;
+          state.plannedOutline = formatChapterBlueprintAsOutline(approved);
+        }
+        return state;
+      }
+
       if (input.mode !== 'outline_only' && input.mode !== 'full_pipeline') {
         return state;
       }
 
+      // 结构化蓝图路径：`blueprint_hitl` 全流程，或 `deconstruct_imitate` 需要分拍骶架时。
+      // （走到这里的 mode 已限定为 `outline_only` / `full_pipeline`，两者都需要先产出骶架）
+      const usesStructuredBlueprint = template === 'blueprint_hitl' || template === 'deconstruct_imitate';
+
       await guarded(state, async () => {
         if (await stopIfRequested(state)) return;
         await notifyStage(state, 'planning');
+
+        const platformFlavor = resolveDraftingFlavor(input, template);
+        const segmentCount = resolveSegmentCount(input);
+
+        if (usesStructuredBlueprint) {
+          const raw = await generateForRole(
+            state,
+            'showrunner',
+            USAGE_SCENES.outlinePlan,
+            buildStructuredBlueprintPrompts({
+              bookTitle: input.book.title,
+              ...(input.book.genre === undefined ? {} : { genre: input.book.genre }),
+              bookOutline: input.bookOutline ?? null,
+              referenceBlueprint: input.referenceBlueprint ?? null,
+              cards: input.cards ?? [],
+              recentSummaries: input.recentSummaries ?? [],
+              prevChapter: input.prevChapter ?? null,
+              chapterTitle: input.chapter.title,
+              segmentCount,
+              platformFlavor,
+              ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
+            }),
+          );
+
+          const blueprint = parseStructuredBlueprint(raw, input.chapter.title, segmentCount);
+          state.plannedBlueprint = blueprint;
+          state.plannedOutline = formatChapterBlueprintAsOutline(blueprint);
+
+          // Phase A：蓝图就绪后停在 `blueprint_ready`，交由 Worker 置为 `awaiting_approval`。
+          if (phase === 'blueprint_only') {
+            await notifyStage(state, 'blueprint_ready');
+          }
+          return;
+        }
+
+        // 其余模板保持 Change 4 的标准细纲路径；`viral_deslop` 额外叠加平台风味指令。
+        const instruction = composeInstruction(
+          input.config.instruction,
+          template === 'viral_deslop'
+            ? buildPlatformFlavorDirective(platformFlavor ?? DEFAULT_VIRAL_PLATFORM_FLAVOR)
+            : '',
+        );
 
         const prompts = buildChapterOutlinePrompts({
           bookTitle: input.book.title,
@@ -403,7 +815,7 @@ export function createBatchChapterWorkflow(
           prevChapter: input.prevChapter ?? null,
           chapterTitle: input.chapter.title,
           existingOutline: input.chapter.outline ?? null,
-          ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
+          ...(instruction ? { instruction } : {}),
         });
 
         const raw = await generateForRole(state, 'showrunner', USAGE_SCENES.outlinePlan, prompts);
@@ -422,16 +834,33 @@ export function createBatchChapterWorkflow(
     execute: async ({ inputData }) => {
       const state = inputData;
       const input = state.input;
+      const template = resolveTemplate(input);
+      const phase = resolvePhase(input);
+
+      // Phase A（仅蓝图）：绝不发起任何 writer / critic 调用，也不产生任何正文费用。
+      if (phase === 'blueprint_only') return state;
 
       if (input.mode !== 'write_chapters' && input.mode !== 'full_pipeline') return state;
 
       await guarded(state, async () => {
         if (await stopIfRequested(state)) return;
 
-        await notifyStage(state, 'writing');
+        // 分段成文有自己的 `segmenting` / `refining` 阶段，不再重复发 `writing`。
+        if (template !== 'deconstruct_imitate') {
+          await notifyStage(state, 'writing');
+        }
 
         const outline = state.plannedOutline ?? input.chapter.outline?.trim() ?? '';
         const targetWords = input.config.targetWords;
+        const platformFlavor = resolveDraftingFlavor(input, template);
+        const instruction =
+          template === 'viral_deslop'
+            ? composeInstruction(
+                input.config.instruction,
+                buildPlatformFlavorDirective(platformFlavor ?? DEFAULT_VIRAL_PLATFORM_FLAVOR),
+              )
+            : input.config.instruction;
+
         const assembled = assembleChapterContext({
           book: input.book,
           outline: input.bookOutline ?? null,
@@ -447,7 +876,7 @@ export function createBatchChapterWorkflow(
           options: {
             action: 'continue',
             role: 'writer',
-            instruction: input.config.instruction,
+            instruction,
             maxContextTokens: input.config.maxContextTokens,
             includeOutline: true,
             ...(targetWords === undefined ? {} : { targetWords }),
@@ -456,73 +885,47 @@ export function createBatchChapterWorkflow(
 
         const baseSystemPrompt = assembled.systemPrompt;
         const baseUserPrompt = assembled.userPrompt;
+        const resolvedTargetWords =
+          targetWords ?? input.book.targetChapterWords ?? DEFAULT_TARGET_CHAPTER_WORDS;
 
-        let contentText = (
-          await generateForRole(state, 'writer', USAGE_SCENES.chapterWrite, {
-            system: baseSystemPrompt,
-            prompt: baseUserPrompt,
-          })
-        ).trim();
-        state.contentText = contentText;
-
-        if (!input.config.enableCritic) return;
-
-        const maxReworkRounds = Math.max(0, input.config.maxReworkRounds);
-        let iterations = 0;
-
-        while (iterations < MAX_REVIEW_LOOP_ITERATIONS) {
-          iterations += 1;
-
-          if (await stopIfRequested(state)) return;
-
-          await notifyStage(state, 'reviewing');
-
-          const rawReview = await generateForRole(
-            state,
-            'critic',
-            USAGE_SCENES.chapterReview,
-            buildChapterCriticPrompts({
-              bookTitle: input.book.title,
-              chapterTitle: input.chapter.title,
-              minPassScore: input.config.minPassScore,
-              bookOutline: input.bookOutline ?? null,
-              cards: input.cards ?? [],
-              recentSummaries: input.recentSummaries ?? [],
-              chapterOutline: outline || null,
-              contentText,
-              ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
-            }),
-          );
-
-          const review = parseCriticReview(rawReview, input.config.minPassScore);
-          state.criticReview = review;
-
-          if (review.passed) return;
-          if (state.reworkCount >= maxReworkRounds) return;
-          if (await stopIfRequested(state)) return;
-
-          state.reworkCount += 1;
-          await notifyStage(state, 'reworking', {
-            reworkCount: state.reworkCount,
-            criticScore: review.score,
-          });
-
-          const reworkPrompts = buildChapterReworkPrompts({
+        let contentText: string | null;
+        if (template === 'deconstruct_imitate') {
+          // 拆书仿写：按叙事节拍串行成文 + 一次衔接精修。
+          contentText = await runSegmentedDraft(state, {
             baseSystemPrompt,
             baseUserPrompt,
-            previousDraft: contentText,
-            review,
-            round: state.reworkCount,
-            maxRounds: Math.max(1, maxReworkRounds),
-            chapterTitle: input.chapter.title,
-            ...(targetWords === undefined ? {} : { targetWords }),
+            outline,
+            targetWords: resolvedTargetWords,
+            platformFlavor,
           });
-
+        } else {
           contentText = (
-            await generateForRole(state, 'writer', USAGE_SCENES.chapterWrite, reworkPrompts)
+            await generateForRole(state, 'writer', USAGE_SCENES.chapterWrite, {
+              system: baseSystemPrompt,
+              prompt: baseUserPrompt,
+            })
           ).trim();
           state.contentText = contentText;
         }
+
+        // 分段起草途中被暂停 / 取消：保留已写内容，直接收敛。
+        if (contentText === null) return;
+
+        if (input.config.enableCritic) {
+          const reviewed = await runReviewLoop(state, {
+            baseSystemPrompt,
+            baseUserPrompt,
+            outline,
+            contentText,
+            targetWords,
+          });
+          if (reviewed === null) return;
+          contentText = reviewed;
+          state.contentText = contentText;
+        }
+
+        // 去 AI 味：`viral_deslop` 强制，其余模板按 `enableDeslop` 开关。
+        await runDeslopPass(state, template);
       });
 
       return state;
@@ -536,6 +939,11 @@ export function createBatchChapterWorkflow(
     execute: async ({ inputData }) => {
       const state = inputData;
       const input = state.input;
+
+      // Phase A（仅蓝图）：不提炼摘要、也不通知 `done`，保留 `blueprint_ready` 阶段供人工审核。
+      if (resolvePhase(input) === 'blueprint_only') {
+        return buildOutput(state);
+      }
 
       await guarded(state, async () => {
         const shouldSummarize =
