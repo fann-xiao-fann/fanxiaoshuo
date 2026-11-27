@@ -7,7 +7,9 @@ import {
   assembleChapterContext,
   type AssembleChapterContextInput,
   type ContextKnowledgeCardInput,
+  type ContextRecentSummaryInput,
   type ContextReferenceBlueprintInput,
+  type ContextStoryLedgerInput,
 } from '../index.js';
 
 /**
@@ -387,5 +389,242 @@ describe('assembleChapterContext 参考拆书蓝图注入', () => {
     // 截断保留开头，原创性护栏与风格规律仍然可见
     expect(section?.preview).toContain('严禁照搬原著人名');
     expect(assembled.estimatedTokens).toBeLessThanOrEqual(assembled.maxContextTokens);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                  Change 8：账本注入与混合语义召回（向后兼容）                 */
+/* -------------------------------------------------------------------------- */
+
+const STORY_LEDGER: readonly ContextStoryLedgerInput[] = [
+  {
+    id: 'ledger-character',
+    entryType: 'character_state',
+    entityName: '沈砚',
+    status: 'progressed',
+    summary: '断剑认主后剑意初显，但旧伤未愈。',
+    evidence: '他握紧剑柄，剑鸣如龙吟。',
+    lastChapterTitle: '第2章 断剑',
+  },
+  {
+    id: 'ledger-foreshadowing',
+    entryType: 'foreshadowing',
+    entityName: '青石镇伏击',
+    status: 'planted',
+    summary: '幕后主使尚未现身。',
+  },
+  {
+    id: 'ledger-world',
+    entryType: 'world_event',
+    entityName: '青云宗大比',
+    status: 'active',
+    summary: '大比临近，各峰暗中角力。',
+  },
+  {
+    id: 'ledger-resolved',
+    entryType: 'foreshadowing',
+    entityName: '已回收的伏笔',
+    status: 'resolved',
+    summary: '该线索已回收，不应注入。',
+  },
+  {
+    id: 'ledger-abandoned',
+    entryType: 'character_state',
+    entityName: '已废弃的配角',
+    status: 'abandoned',
+    summary: '该人物已废弃，不应注入。',
+  },
+];
+
+describe('assembleChapterContext 账本注入（Change 8）', () => {
+  it('story-ledger 分段位于 knowledge-cards 之后、recent-summaries 之前且只注入活跃条目', () => {
+    const assembled = assembleChapterContext({ ...buildInput(), storyLedger: STORY_LEDGER });
+
+    expect(assembled.sections.map((section) => section.key)).toEqual([
+      'book-outline',
+      'knowledge-cards',
+      'story-ledger',
+      'recent-summaries',
+      'prev-chapter-tail',
+      'current-chapter',
+      'instruction',
+    ]);
+
+    const section = assembled.sections.find((entry) => entry.key === 'story-ledger');
+    expect(section?.label).toBe('人物状态与伏笔账本');
+    expect(section?.truncated).toBe(false);
+
+    const preview = section?.preview ?? '';
+    expect(preview).toContain('沈砚（推进中）');
+    expect(preview).toContain('青石镇伏击（已埋设）');
+    expect(preview).toContain('青云宗大比（进行中）');
+    expect(preview).toContain('正文证据：他握紧剑柄，剑鸣如龙吟。');
+    expect(preview).toContain('最近出场：《第2章 断剑》');
+
+    // 分组顺序：人物状态 → 伏笔线索 → 世界事件
+    const characterIndex = preview.indexOf('### 人物状态');
+    const foreshadowingIndex = preview.indexOf('### 伏笔线索');
+    const worldIndex = preview.indexOf('### 世界事件');
+    expect(characterIndex).toBeGreaterThanOrEqual(0);
+    expect(foreshadowingIndex).toBeGreaterThan(characterIndex);
+    expect(worldIndex).toBeGreaterThan(foreshadowingIndex);
+
+    // 已回收 / 已废弃条目绝不注入
+    expect(preview).not.toContain('已回收的伏笔');
+    expect(preview).not.toContain('已废弃的配角');
+  });
+
+  it('无活跃账本条目时不生成 story-ledger 分段（与 Change 3 行为一致）', () => {
+    const baseline = assembleChapterContext(buildInput());
+    const assembled = assembleChapterContext({
+      ...buildInput(),
+      storyLedger: STORY_LEDGER.filter(
+        (entry) => entry.status === 'resolved' || entry.status === 'abandoned',
+      ),
+    });
+
+    expect(assembled.sections.map((section) => section.key)).toEqual(
+      baseline.sections.map((section) => section.key),
+    );
+    expect(assembled.userPrompt).toBe(baseline.userPrompt);
+    expect(assembled.estimatedTokens).toBe(baseline.estimatedTokens);
+  });
+
+  it('预算紧张时按确定性顺序削减账本条目并标记 truncated', () => {
+    const baseInput = {
+      book: { title: '断剑问天', genre: '东方玄幻' },
+      cards: [],
+      recentSummaries: [],
+      prevChapter: null,
+      chapter: { title: '第3章 青石镇伏击', contentText: '' },
+    } as const;
+
+    const withoutLedger = assembleChapterContext({
+      ...baseInput,
+      options: { action: 'continue', maxContextTokens: 100_000 },
+    });
+    const withLedger = assembleChapterContext({
+      ...baseInput,
+      storyLedger: STORY_LEDGER,
+      options: { action: 'continue', maxContextTokens: 100_000 },
+    });
+
+    const assembled = assembleChapterContext({
+      ...baseInput,
+      storyLedger: STORY_LEDGER,
+      options: { action: 'continue', maxContextTokens: withLedger.estimatedTokens - 1 },
+    });
+
+    const section = assembled.sections.find((entry) => entry.key === 'story-ledger');
+    expect(assembled.truncated).toBe(true);
+    expect(section?.truncated).toBe(true);
+    expect(assembled.estimatedTokens).toBeLessThanOrEqual(assembled.maxContextTokens);
+    expect(assembled.estimatedTokens).toBeGreaterThanOrEqual(withoutLedger.estimatedTokens);
+
+    // 第一刀从末尾削减条目：世界事件条目先被移除，人物状态与伏笔线索仍保留
+    const preview = section?.preview ?? '';
+    expect(preview).toContain('沈砚（推进中）');
+    expect(preview).toContain('青石镇伏击（已埋设）');
+    expect(preview).not.toContain('青云宗大比');
+  });
+
+  it('预算极度紧张时账本分段保留省略占位且仍标记 truncated', () => {
+    const baseInput = {
+      book: { title: '断剑问天', genre: '东方玄幻' },
+      cards: [],
+      recentSummaries: [],
+      prevChapter: null,
+      chapter: { title: '第3章 青石镇伏击', contentText: '' },
+    } as const;
+
+    const withoutLedger = assembleChapterContext({
+      ...baseInput,
+      options: { action: 'continue', maxContextTokens: 100_000 },
+    });
+    const assembled = assembleChapterContext({
+      ...baseInput,
+      storyLedger: STORY_LEDGER,
+      options: { action: 'continue', maxContextTokens: withoutLedger.estimatedTokens + 1 },
+    });
+
+    const section = assembled.sections.find((entry) => entry.key === 'story-ledger');
+    expect(assembled.truncated).toBe(true);
+    expect(section?.truncated).toBe(true);
+    expect(section?.preview).toContain('因上下文预算限制已省略');
+  });
+});
+
+describe('assembleChapterContext 前序摘要混合语义召回（Change 8）', () => {
+  const EMBEDDED_SUMMARIES: readonly ContextRecentSummaryInput[] = [
+    {
+      chapterTitle: '第1章 旧案',
+      summary: '十年前的旧案卷宗被人悄悄调阅。',
+      keyEvents: ['旧案卷宗'],
+      embedding: [1, 0, 0, 0],
+    },
+    {
+      chapterTitle: '第2章 试炼',
+      summary: '外门试炼中沈砚藏拙。',
+      keyEvents: ['外门试炼'],
+      embedding: [0, 1, 0, 0],
+    },
+    { chapterTitle: '第3章 雨夜', summary: '雨夜夺剑。', embedding: [0, 0, 1, 0] },
+    { chapterTitle: '第4章 断剑', summary: '断剑认主。', embedding: [0, 0, 1, 0] },
+    { chapterTitle: '第5章 离山', summary: '沈砚离山。', embedding: [0, 0, 1, 0] },
+    { chapterTitle: '第6章 抵达', summary: '抵达青石镇。', embedding: [0, 0, 1, 0] },
+  ];
+
+  it('有查询向量时额外捞回高相关远期摘要并标注「语义召回前情」', () => {
+    const assembled = assembleChapterContext({
+      ...buildInput(),
+      recentSummaries: EMBEDDED_SUMMARIES,
+      options: { action: 'continue', queryEmbedding: [1, 0.2, 0, 0] },
+    });
+
+    // 默认最近 3 条 + 语义召回 1 条（第1章旧案）
+    expect(assembled.recentSummariesCount).toBe(4);
+
+    const preview =
+      assembled.sections.find((section) => section.key === 'recent-summaries')?.preview ?? '';
+    expect(preview).toContain('（语义召回前情）');
+    expect(preview).toContain('《第1章 旧案》（语义召回前情）');
+    // 语义召回条目按原时间顺序排在最前
+    expect(preview.indexOf('第1章 旧案')).toBeLessThan(preview.indexOf('第4章 断剑'));
+    // 相似度不足的历史摘要（第2章 试炼）不被召回
+    expect(preview).not.toContain('第2章 试炼');
+  });
+
+  it('无语义召回时仅保留最近 N 条（行为与 Change 3 完全一致）', () => {
+    const baseline = assembleChapterContext({
+      ...buildInput(),
+      recentSummaries: EMBEDDED_SUMMARIES,
+      options: { action: 'continue' },
+    });
+
+    expect(baseline.recentSummariesCount).toBe(3);
+    const preview =
+      baseline.sections.find((section) => section.key === 'recent-summaries')?.preview ?? '';
+    expect(preview).not.toContain('语义召回前情');
+    expect(preview).not.toContain('第1章 旧案');
+    expect(preview).toContain('第4章 断剑');
+    expect(preview).toContain('第6章 抵达');
+  });
+
+  it('摘要尚无向量时即使传入查询向量也与既有行为逐字一致', () => {
+    const withoutEmbedding = EMBEDDED_SUMMARIES.map(({ embedding: _embedding, ...rest }) => rest);
+
+    const withQuery = assembleChapterContext({
+      ...buildInput(),
+      recentSummaries: withoutEmbedding,
+      options: { action: 'continue', queryEmbedding: [1, 0.2, 0, 0] },
+    });
+    const withoutQuery = assembleChapterContext({
+      ...buildInput(),
+      recentSummaries: withoutEmbedding,
+      options: { action: 'continue' },
+    });
+
+    expect(withQuery.userPrompt).toBe(withoutQuery.userPrompt);
+    expect(withQuery.recentSummariesCount).toBe(withoutQuery.recentSummariesCount);
   });
 });

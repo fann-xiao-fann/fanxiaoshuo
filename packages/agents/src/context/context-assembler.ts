@@ -7,12 +7,18 @@ import {
   MAX_PREV_CHAPTER_TAIL_CHARS,
   MAX_RECALLED_CARDS,
   MAX_RECENT_SUMMARIES_COUNT,
+  STORY_LEDGER_ENTRY_TYPE_LABELS,
+  STORY_LEDGER_STATUS_LABELS,
+  isActiveStoryLedgerStatus,
   type AiContextSectionPreview,
   type AiContextSelectedCard,
   type AiWriteAction,
   type AgentRole,
+  type StoryLedgerEntryType,
+  type StoryLedgerStatus,
 } from '@fanxiaoshuo/shared';
 import {
+  cosineSimilarity,
   recallKnowledgeCards,
   type ContextKnowledgeCardInput,
   type RecalledKnowledgeCard,
@@ -66,6 +72,26 @@ export interface ContextRecentSummaryInput {
   readonly chapterTitle: string;
   readonly summary: string;
   readonly keyEvents?: readonly string[];
+  /**
+   * 摘要向量（Change 8，可省）。存在且与 `options.queryEmbedding` 同维度时参与
+   * 「混合语义召回」：除最近 N 条外，额外从更早历史中捞回语义最相关的前情。
+   * 省略 / `null` 时行为与 Change 3 完全一致（100% 向后兼容）。
+   */
+  readonly embedding?: readonly number[] | null;
+}
+
+/**
+ * 人物状态与伏笔账本条目（Change 8）。
+ * 与共享 `storyLedgerEntryDtoSchema` 同口径，但只取上下文渲染必需字段，不耦合数据库 ID 约束。
+ */
+export interface ContextStoryLedgerInput {
+  readonly id: string;
+  readonly entryType: StoryLedgerEntryType;
+  readonly entityName: string;
+  readonly status: StoryLedgerStatus;
+  readonly summary: string;
+  readonly evidence?: string;
+  readonly lastChapterTitle?: string;
 }
 
 /** 上一章正文（只取尾部做承接）。 */
@@ -109,6 +135,12 @@ export interface AssembleChapterContextInput {
   readonly cards?: readonly ContextKnowledgeCardInput[];
   /** 前序章节摘要，按时间顺序从旧到新 */
   readonly recentSummaries?: readonly ContextRecentSummaryInput[];
+  /**
+   * 人物状态与伏笔账本（Change 8，可省）。
+   * 只注入活跃条目，在 `knowledge-cards` 之后、`recent-summaries` 之前生成分段；
+   * 省略 / `null` 时行为与 Change 3 完全一致（100% 向后兼容）。
+   */
+  readonly storyLedger?: readonly ContextStoryLedgerInput[];
   readonly prevChapter?: ContextPrevChapterInput | null;
   readonly chapter: ContextCurrentChapterInput;
   readonly options: AssembleChapterContextOptions;
@@ -155,6 +187,7 @@ const SECTION_KEYS = {
   outline: 'book-outline',
   blueprint: 'reference-blueprint',
   cards: 'knowledge-cards',
+  ledger: 'story-ledger',
   summaries: 'recent-summaries',
   prevTail: 'prev-chapter-tail',
   current: 'current-chapter',
@@ -166,11 +199,25 @@ const SECTION_LABELS = {
   outline: '全书总大纲与世界观',
   blueprint: '参考拆书蓝图',
   cards: '设定卡记忆',
+  ledger: '人物状态与伏笔账本',
   summaries: '前序章节摘要',
   prevTail: '上一章尾部衔接',
   current: '当前章节细纲与正文',
   instruction: '本轮写作任务与指令',
 } as const;
+
+/** 账本分组顺序：人物状态 → 伏笔线索 → 世界事件。 */
+const STORY_LEDGER_GROUP_ORDER: readonly StoryLedgerEntryType[] = [
+  'character_state',
+  'foreshadowing',
+  'world_event',
+];
+
+/** 语义召回前情摘要的相似度阈值（低于该值视为与本章无关）。 */
+const SEMANTIC_SUMMARY_SIMILARITY_THRESHOLD = 0.25;
+
+/** 语义召回前情摘要的条数上限。 */
+const MAX_SEMANTIC_RECALLED_SUMMARIES = 2;
 
 /** 计算召回查询文本时截取的当前正文尾部字数。 */
 const QUERY_CONTENT_TAIL_CHARS = 400;
@@ -182,14 +229,23 @@ const MAX_SHRINK_ITERATIONS = 256;
 /*                                  内部状态                                   */
 /* -------------------------------------------------------------------------- */
 
+/** 未被裁剪的前序摘要条目（附带是否为「语义召回前情」）。 */
+interface RetainedSummary {
+  readonly entry: ContextRecentSummaryInput;
+  /** `true` = 来自更早历史、由向量余弦相似度捞回 */
+  readonly semanticRecall: boolean;
+}
+
 /** 裁剪过程的可变状态（仅在单次 `assembleChapterContext` 调用内使用）。 */
 interface AssemblyState {
   /** 设定卡正文渲染级别：`full` 含详细设定，`summary` 仅保留摘要 */
   cardDetail: 'full' | 'summary';
   /** 当前纳入的设定卡（顺序 = selected → pinned → recalled） */
   cards: RecalledKnowledgeCard[];
-  /** 当前纳入的前序摘要（旧 → 新） */
-  summaries: ContextRecentSummaryInput[];
+  /** 当前纳入的前序摘要（旧 → 新，已含语义召回条目） */
+  summaries: RetainedSummary[];
+  /** 当前纳入的账本条目（保持入参顺序） */
+  ledger: ContextStoryLedgerInput[];
   /** 上一章尾部保留字数 */
   prevTailChars: number;
   /** 当前章正文保留字数（从尾部保留） */
@@ -201,6 +257,7 @@ interface AssemblyState {
   truncation: {
     cards: boolean;
     summaries: boolean;
+    ledger: boolean;
     prevTail: boolean;
     current: boolean;
     outline: boolean;
@@ -280,14 +337,21 @@ function renderCardsSection(
 }
 
 /** 渲染前情摘要分段（无摘要时返回 null）。 */
-function renderSummariesSection(
-  summaries: readonly ContextRecentSummaryInput[],
-): string | null {
+function renderSummariesSection(summaries: readonly RetainedSummary[]): string | null {
   if (summaries.length === 0) return null;
 
-  const lines: string[] = [`## ${SECTION_LABELS.summaries}`, '以下是当前章之前已发生剧情的客观摘要，按时间顺序从早到晚：'];
-  summaries.forEach((entry, index) => {
-    lines.push(`${index + 1}. 《${entry.chapterTitle.trim() || '未命名章节'}》`);
+  const hasSemanticRecall = summaries.some((entry) => entry.semanticRecall);
+  const lines: string[] = [
+    `## ${SECTION_LABELS.summaries}`,
+    hasSemanticRecall
+      ? '以下是当前章之前已发生剧情的客观摘要，按时间顺序从早到晚（标注「语义召回前情」的条目来自更早章节，与本章语义高度相关）：'
+      : '以下是当前章之前已发生剧情的客观摘要，按时间顺序从早到晚：',
+  ];
+
+  summaries.forEach((retained, index) => {
+    const entry = retained.entry;
+    const marker = retained.semanticRecall ? '（语义召回前情）' : '';
+    lines.push(`${index + 1}. 《${entry.chapterTitle.trim() || '未命名章节'}》${marker}`);
     const summary = entry.summary.trim();
     if (summary) lines.push(`   摘要：${summary}`);
     const keyEvents = (entry.keyEvents ?? []).map((event) => event.trim()).filter((event) => event.length > 0);
@@ -295,6 +359,48 @@ function renderSummariesSection(
   });
 
   return lines.join('\n');
+}
+
+/** 渲染单条账本条目（含状态、摘要、证据与最近出场章节）。 */
+function renderLedgerEntry(entry: ContextStoryLedgerInput): string {
+  const name = entry.entityName.trim() || '（未命名条目）';
+  const statusLabel = STORY_LEDGER_STATUS_LABELS[entry.status];
+  const lines: string[] = [`- ${name}（${statusLabel}）`];
+
+  const summary = entry.summary.trim();
+  if (summary) lines.push(`  当前状态：${summary}`);
+
+  const evidence = entry.evidence?.trim();
+  if (evidence) lines.push(`  正文证据：${evidence}`);
+
+  const lastChapterTitle = entry.lastChapterTitle?.trim();
+  if (lastChapterTitle) lines.push(`  最近出场：《${lastChapterTitle}》`);
+
+  return lines.join('\n');
+}
+
+/**
+ * 渲染人物状态与伏笔账本分段（无活跃条目返回 null）。
+ *
+ * 分组顺序固定为 `character_state` → `foreshadowing` → `world_event`，
+ * 空分组不输出小标题，保证分段内容与 Token 账本可解释。
+ */
+function renderStoryLedgerSection(entries: readonly ContextStoryLedgerInput[]): string | null {
+  if (entries.length === 0) return null;
+
+  const blocks: string[] = [`## ${SECTION_LABELS.ledger}`];
+  blocks.push('以下是本书仍处于活跃状态的人物状态与伏笔线索，写作时必须与之保持一致：');
+
+  let renderedGroups = 0;
+  for (const entryType of STORY_LEDGER_GROUP_ORDER) {
+    const groupEntries = entries.filter((entry) => entry.entryType === entryType);
+    if (groupEntries.length === 0) continue;
+    renderedGroups += 1;
+    blocks.push('', `### ${STORY_LEDGER_ENTRY_TYPE_LABELS[entryType]}`, groupEntries.map(renderLedgerEntry).join('\n'));
+  }
+
+  if (renderedGroups === 0) return null;
+  return blocks.join('\n');
 }
 
 /** 渲染上一章尾部衔接分段（无尾部或已裁空时返回 null）。 */
@@ -467,6 +573,23 @@ function renderSnapshot(
     });
   }
 
+  const ledgerSection = renderStoryLedgerSection(state.ledger);
+  if (ledgerSection) {
+    drafts.push({
+      key: SECTION_KEYS.ledger,
+      label: SECTION_LABELS.ledger,
+      text: ledgerSection,
+      truncated: state.truncation.ledger,
+    });
+  } else if (state.truncation.ledger) {
+    drafts.push({
+      key: SECTION_KEYS.ledger,
+      label: SECTION_LABELS.ledger,
+      text: `## ${SECTION_LABELS.ledger}\n（账本条目因上下文预算限制已省略。）`,
+      truncated: true,
+    });
+  }
+
   const summariesSection = renderSummariesSection(state.summaries);
   if (summariesSection) {
     drafts.push({
@@ -569,6 +692,55 @@ function lastIndexWhere<T>(items: readonly T[], predicate: (item: T) => boolean)
 }
 
 /**
+ * 选取要纳入上下文的前序摘要（最近 N 条 + 可选语义召回）。
+ *
+ * 无 `queryEmbedding`、或历史摘要不超过 `maxRecentSummaries`、或摘要尚无向量时，
+ * 结果与 Change 3 的「只取最近 N 条」完全一致（100% 向后兼容）。
+ *
+ * 语义召回规则：从更早的历史摘要中挑选 `cosineSimilarity > 0.25` 的条目，
+ * 按相似度取前 2 条，最后按原时间顺序与最近摘要合并（不重复、不乱序）。
+ */
+function buildRetainedSummaries(
+  allSummaries: readonly ContextRecentSummaryInput[],
+  maxRecentSummaries: number,
+  queryEmbedding: readonly number[] | null | undefined,
+): RetainedSummary[] {
+  if (maxRecentSummaries <= 0) return [];
+
+  const recentStart = Math.max(0, allSummaries.length - maxRecentSummaries);
+  const recent: RetainedSummary[] = allSummaries
+    .slice(recentStart)
+    .map((entry) => ({ entry, semanticRecall: false }));
+
+  if (!queryEmbedding || queryEmbedding.length === 0 || recentStart === 0) return recent;
+
+  const recalled = allSummaries
+    .slice(0, recentStart)
+    .map((entry, index) => ({
+      entry,
+      index,
+      similarity:
+        entry.embedding && entry.embedding.length > 0
+          ? cosineSimilarity(queryEmbedding, entry.embedding)
+          : null,
+    }))
+    .filter(
+      (item): item is { entry: ContextRecentSummaryInput; index: number; similarity: number } =>
+        item.similarity !== null && item.similarity > SEMANTIC_SUMMARY_SIMILARITY_THRESHOLD,
+    )
+    .sort((left, right) =>
+      right.similarity === left.similarity
+        ? left.index - right.index
+        : right.similarity - left.similarity,
+    )
+    .slice(0, MAX_SEMANTIC_RECALLED_SUMMARIES)
+    .sort((left, right) => left.index - right.index)
+    .map((item): RetainedSummary => ({ entry: item.entry, semanticRecall: true }));
+
+  return [...recalled, ...recent];
+}
+
+/**
  * 执行一步确定性裁剪。
  *
  * 顺序固定（与设计文档一致）：
@@ -576,11 +748,12 @@ function lastIndexWhere<T>(items: readonly T[], predicate: (item: T) => boolean)
  * 2. 从末尾移除自动召回卡；
  * 3. 移除多余常驻置顶卡（保留 `sortOrder` 最小的核心卡）；
  * 4. 从最旧开始减少前情摘要条数；
- * 5. 从头部截断上一章尾部（保留最贴近本章的结尾）；
- * 6. 从头部截断当前章正文（保留最新尾部）；
- * 7. 截断总大纲尾部；
- * 8. 截断参考拆书蓝图正文（风格规律晚于总大纲被裁剪）；
- * 9. 最后才移除核心置顶卡。
+ * 5. 逐条减少账本条目（在裁剪前情摘要之后、裁剪上一章尾部之前）；
+ * 6. 从头部截断上一章尾部（保留最贴近本章的结尾）；
+ * 7. 从头部截断当前章正文（保留最新尾部）；
+ * 8. 截断总大纲尾部；
+ * 9. 截断参考拆书蓝图正文（风格规律晚于总大纲被裁剪）；
+ * 10. 最后才移除核心置顶卡。
  *
  * @returns 状态是否发生变化（`false` 表示已无可裁剪项）
  */
@@ -620,6 +793,12 @@ function shrinkOnce(state: AssemblyState): boolean {
   if (state.summaries.length > 0) {
     state.summaries.shift();
     state.truncation.summaries = true;
+    return true;
+  }
+
+  if (state.ledger.length > 0) {
+    state.ledger.pop();
+    state.truncation.ledger = true;
     return true;
   }
 
@@ -711,10 +890,12 @@ export function assembleChapterContext(
   const state: AssemblyState = {
     cardDetail: 'full',
     cards: [...recalledCards],
-    summaries:
-      maxRecentSummaries > 0
-        ? allSummaries.slice(Math.max(0, allSummaries.length - maxRecentSummaries))
-        : [],
+    summaries: buildRetainedSummaries(
+      allSummaries,
+      maxRecentSummaries,
+      input.options.queryEmbedding ?? null,
+    ),
+    ledger: (input.storyLedger ?? []).filter((entry) => isActiveStoryLedgerStatus(entry.status)),
     prevTailChars:
       input.options.includePrevChapterTail === false
         ? 0
@@ -725,6 +906,7 @@ export function assembleChapterContext(
     truncation: {
       cards: false,
       summaries: false,
+      ledger: false,
       prevTail: false,
       current: false,
       outline: false,
