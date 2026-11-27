@@ -227,6 +227,7 @@ describe('createPgWorkflowStore', () => {
         backupRevisionId: null,
         blueprint: null,
         deslopReport: null,
+        auditReport: null,
       },
     ]);
     expect(calls[1]?.text).toContain('ORDER BY step_index ASC');
@@ -236,6 +237,8 @@ describe('createPgWorkflowStore', () => {
     expect(calls[0]?.text).toContain('r.approved_at');
     expect(calls[1]?.text).toContain('blueprint_json');
     expect(calls[1]?.text).toContain('deslop_report_json');
+    // Change 8：五维深度审校报告列
+    expect(calls[1]?.text).toContain('audit_report_json');
   });
 
   it('readRunControlState：轻量读取暂停 / 取消 / 预算控制态', async () => {
@@ -309,7 +312,8 @@ describe('createPgWorkflowStore', () => {
       200,
       0.005,
       REVISION_ID,
-      // 未传蓝图 / 去味报告时写入 NULL（蓝图列由 COALESCE 保留历史值）
+      // 未传蓝图 / 去味报告 / 审校报告时写入 NULL（蓝图列由 COALESCE 保留历史值）
+      null,
       null,
       null,
     ]);
@@ -359,9 +363,11 @@ describe('createPgWorkflowStore', () => {
     );
     expect(stepCall?.text).toContain('blueprint_json = COALESCE($12::jsonb, blueprint_json)');
     expect(stepCall?.text).toContain('deslop_report_json = $13::jsonb');
-    expect(stepCall?.values.slice(-2)).toEqual([
+    expect(stepCall?.text).toContain('audit_report_json = $14::jsonb');
+    expect(stepCall?.values.slice(-3)).toEqual([
       JSON.stringify(CHAPTER_BLUEPRINT_FIXTURE),
       JSON.stringify(DESLOP_REPORT_FIXTURE),
+      null,
     ]);
   });
 
@@ -682,10 +688,10 @@ describe('createPgWorkflowStore', () => {
         embedding: [0.1, 0.2],
       },
     ]);
-    // 前序摘要按旧 → 新：B → A
+    // 前序摘要按旧 → 新：B → A（Change 8：未向量化的摘要 `embedding` 为 null）
     expect(context.recentSummaries).toEqual([
-      { chapterTitle: '第B章', summary: '摘要B', keyEvents: [] },
-      { chapterTitle: '第A章', summary: '摘要A', keyEvents: ['事件A'] },
+      { chapterTitle: '第B章', summary: '摘要B', keyEvents: [], embedding: null },
+      { chapterTitle: '第A章', summary: '摘要A', keyEvents: ['事件A'], embedding: null },
     ]);
     // 紧邻上一章为 A 的完整正文
     expect(context.prevChapter).toEqual({ title: '第A章', contentText: '正文A' });

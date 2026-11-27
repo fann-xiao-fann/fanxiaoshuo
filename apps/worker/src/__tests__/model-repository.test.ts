@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest';
 import type { QueryResultRow } from 'pg';
 import { API_ERROR_CODES } from '@fanxiaoshuo/shared';
 import type { QueryExecutor } from '../db/usage-log-writer.js';
-import { createModelConfigResolver, createRoleModelResolver } from '../db/model-repository.js';
+import {
+  createDefaultEmbeddingModelResolver,
+  createModelConfigResolver,
+  createRoleModelResolver,
+} from '../db/model-repository.js';
 import { WorkerJobError } from '../errors.js';
 import { encryptApiKey } from '../security/encryption.js';
 
@@ -231,5 +235,69 @@ describe('createRoleModelResolver', () => {
     expect(thrown).toBeInstanceOf(WorkerJobError);
     expect((thrown as WorkerJobError).code).toBe(API_ERROR_CODES.ENCRYPTION_KEY_INVALID);
     expect((thrown as Error).message).not.toContain(row.api_key_encrypted);
+  });
+});
+
+/** 语义向量模型行：与冒烟模型行同构（`model_kind` 只在 WHERE 过滤，不参与 SELECT）。 */
+describe('createDefaultEmbeddingModelResolver', () => {
+  it('按 model_kind=embedding + 双启用过滤解析最新模型并解密', async () => {
+    const executor = createExecutor([
+      createRow({ model_id: 'text-embedding-3-small', display_name: '向量小模型' }),
+    ]);
+    const resolve = createDefaultEmbeddingModelResolver(executor, KEY);
+
+    const config = await resolve();
+
+    expect(config).toMatchObject({
+      providerName: 'fixture-provider',
+      modelId: 'text-embedding-3-small',
+      displayName: '向量小模型',
+      apiKey: API_KEY,
+      inputPricePer1m: 0.15,
+    });
+
+    // SQL 必须与设计文档的默认 Embedding 模型解析规则逐字对齐
+    const sql = executor.calls[0]?.text ?? '';
+    expect(sql).toContain("m.model_kind = 'embedding'");
+    expect(sql).toContain('m.is_enabled = true');
+    expect(sql).toContain('p.is_enabled = true');
+    expect(sql).toContain('ORDER BY m.updated_at DESC, m.id ASC');
+    expect(sql).toContain('LIMIT 1');
+    // 无参数绑定（默认模型查询不接受任何外部输入）
+    expect(executor.calls[0]?.values).toEqual([]);
+  });
+
+  it('没有任何启用态 Embedding 模型时返回 null（绝不抛错）', async () => {
+    const executor = createExecutor([]);
+    const resolve = createDefaultEmbeddingModelResolver(executor, KEY);
+
+    await expect(resolve()).resolves.toBeNull();
+  });
+
+  it('API Key 解密失败时降级为 null 且不泄露密文', async () => {
+    const row = createRow({ api_key_encrypted: 'v1:0f:0f:0f' });
+    const resolve = createDefaultEmbeddingModelResolver(createExecutor([row]), KEY);
+
+    await expect(resolve()).resolves.toBeNull();
+  });
+
+  it('模型配置未通过契约校验（如空 base_url）时降级为 null', async () => {
+    const resolve = createDefaultEmbeddingModelResolver(
+      createExecutor([createRow({ base_url: '' })]),
+      KEY,
+    );
+
+    await expect(resolve()).resolves.toBeNull();
+  });
+
+  it('数据库查询异常向上抛出（由调用方决定降级策略）', async () => {
+    const failing: QueryExecutor = {
+      async query() {
+        throw new Error('connection terminated');
+      },
+    };
+    const resolve = createDefaultEmbeddingModelResolver(failing, KEY);
+
+    await expect(resolve()).rejects.toThrow('connection terminated');
   });
 });

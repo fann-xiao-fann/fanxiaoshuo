@@ -6,6 +6,7 @@ import {
   type AgentRole,
   type ApiErrorCode,
   type ChapterBlueprint,
+  type WorkflowAuditReport,
   type WorkflowDeslopReport,
   type WorkflowEvent,
   type WorkflowMode,
@@ -24,6 +25,8 @@ import {
   type BatchChapterWorkflowInput,
   type BatchChapterWorkflowResult,
   type ContextReferenceBlueprintInput,
+  type ParsedLedgerUpdate,
+  type ResolvedModelConfig,
   type WorkflowRoleModelInput,
 } from '@fanxiaoshuo/agents';
 import { silentWorkerLogger } from '../logger.js';
@@ -44,6 +47,7 @@ import type {
 } from '../db/workflow-repository.js';
 import {
   createWorkflowJobProcessor,
+  type WorkflowEmbedTextParams,
   type WorkflowJobProcessor,
   type WorkflowJobRuntime,
 } from '../jobs/workflow-job.js';
@@ -168,6 +172,7 @@ interface FakeStep {
   backupRevisionId: string | null;
   blueprint: ChapterBlueprint | null;
   deslopReport: WorkflowDeslopReport | null;
+  auditReport: WorkflowAuditReport | null;
 }
 
 function createRun(overrides: Partial<FakeRun> = {}): FakeRun {
@@ -214,6 +219,7 @@ function createStep(index: number, overrides: Partial<FakeStep> = {}): FakeStep 
     backupRevisionId: null,
     blueprint: null,
     deslopReport: null,
+    auditReport: null,
     ...overrides,
   };
 }
@@ -244,6 +250,17 @@ interface FakeStoreHandle {
   readonly run: FakeRun;
   readonly steps: FakeStep[];
   readonly persistCalls: PersistChapterOutputsInput[];
+  readonly ledgerUpserts: Array<{
+    bookId: string;
+    chapterId: string;
+    chapterTitle: string;
+    updates: readonly ParsedLedgerUpdate[];
+  }>;
+  readonly embeddingWrites: Array<{
+    chapterId: string;
+    embedding: readonly number[];
+    modelRef: string;
+  }>;
   readonly contextLoads: Array<{
     bookId: string;
     chapterId: string;
@@ -257,9 +274,13 @@ function createFakeStore(init: {
   steps: FakeStep[];
   contexts: Record<string, ChapterContextData>;
   onPersist?: (input: PersistChapterOutputsInput, contexts: Record<string, ChapterContextData>) => void;
+  /** 关闭账本 / 向量刷新能力模拟旧版 Store（验证优雅降级路径） */
+  supportsMemoryWrites?: boolean;
 }): FakeStoreHandle {
   const { run, steps, contexts } = init;
   const persistCalls: PersistChapterOutputsInput[] = [];
+  const ledgerUpserts: FakeStoreHandle['ledgerUpserts'] = [];
+  const embeddingWrites: FakeStoreHandle['embeddingWrites'] = [];
   const contextLoads: Array<{
     bookId: string;
     chapterId: string;
@@ -381,6 +402,7 @@ function createFakeStore(init: {
       step.backupRevisionId = data.backupRevisionId;
       if (data.blueprint !== undefined) step.blueprint = data.blueprint;
       if (data.deslopReport !== undefined) step.deslopReport = data.deslopReport;
+      if (data.auditReport !== undefined) step.auditReport = data.auditReport;
       run.spentCostUsd += data.estimatedCostUsd;
       run.totalInputTokens += data.inputTokens;
       run.totalOutputTokens += data.outputTokens;
@@ -464,7 +486,29 @@ function createFakeStore(init: {
     },
   };
 
-  return { store, run, steps, persistCalls, contextLoads, order };
+  if (init.supportsMemoryWrites !== false) {
+    store.upsertStoryLedgerEntries = async (
+      bookId: string,
+      chapterId: string,
+      chapterTitle: string,
+      updates: readonly ParsedLedgerUpdate[],
+    ): Promise<number> => {
+      ledgerUpserts.push({ bookId, chapterId, chapterTitle, updates });
+      order.push(`ledger:${chapterId}`);
+      return updates.length;
+    };
+
+    store.updateChapterSummaryEmbedding = async (
+      chapterId: string,
+      embedding: readonly number[],
+      modelRef: string,
+    ): Promise<void> => {
+      embeddingWrites.push({ chapterId, embedding, modelRef });
+      order.push(`embedding:${chapterId}`);
+    };
+  }
+
+  return { store, run, steps, persistCalls, ledgerUpserts, embeddingWrites, contextLoads, order };
 }
 
 function createModelResolver(apiKey: string = API_KEY): {
@@ -540,6 +584,8 @@ function createResult(
     estimatedCostUsd: 0.01,
     plannedBlueprint: null,
     deslopReport: null,
+    auditReport: null,
+    ledgerUpdates: [],
     ...overrides,
   };
 }
@@ -564,6 +610,15 @@ function createProcessor(
   runtime: WorkflowJobRuntime,
   publishEvent: WorkflowEventPublisher,
   resolver = createModelResolver(),
+  memory: {
+    readonly resolveEmbeddingModel?: () => Promise<ResolvedModelConfig | null>;
+    readonly embedText?: (params: WorkflowEmbedTextParams) => Promise<{
+      readonly embedding: readonly number[];
+      readonly modelRef: string;
+      readonly inputTokens: number;
+      readonly estimatedCostUsd: number;
+    }>;
+  } = {},
 ): { readonly processor: WorkflowJobProcessor; readonly resolver: ReturnType<typeof createModelResolver> } {
   return {
     resolver,
@@ -571,6 +626,10 @@ function createProcessor(
       store,
       runtime,
       resolveRoleModel: resolver.resolve,
+      ...(memory.resolveEmbeddingModel === undefined
+        ? {}
+        : { resolveEmbeddingModel: memory.resolveEmbeddingModel }),
+      ...(memory.embedText === undefined ? {} : { embedText: memory.embedText }),
       publishEvent,
       logger: silentWorkerLogger,
     }),
@@ -1308,8 +1367,7 @@ describe('createWorkflowJobProcessor', () => {
     expect(fake.steps[0]?.blueprint).toEqual(BLUEPRINT_FIXTURE);
   });
 
-  it('批次处于 awaiting_approval 审核门禁时重复投递被安全跳过', async () => {
-    const contexts: Record<string, ChapterContextData> = {
+  it('批次处于 awaiting_approval 审核门禁时重复投递被安全跳过', async () => {    const contexts: Record<string, ChapterContextData> = {
       [CH1_ID]: createContext(CH1_ID, '第1章'),
       [CH2_ID]: createContext(CH2_ID, '第2章'),
     };
@@ -1336,3 +1394,4 @@ describe('createWorkflowJobProcessor', () => {
     expect(collector.events).toHaveLength(0);
   });
 });
+

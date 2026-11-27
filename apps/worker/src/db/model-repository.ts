@@ -176,6 +176,46 @@ export function createRoleModelResolver(
   };
 }
 
+/**
+ * 默认语义向量（Embedding）模型查询（Change 8）。
+ *
+ * 只取已启用 Provider 下已启用的 `model_kind = 'embedding'` 模型，按 `updated_at DESC` 取最新一条，
+ * 与设计文档「系统解析默认 Embedding 模型规则」逐字对齐。
+ */
+const SQL_DEFAULT_EMBEDDING_MODEL = `${MODEL_SELECT}
+WHERE m.model_kind = 'embedding'
+  AND m.is_enabled = true
+  AND p.is_enabled = true
+ORDER BY m.updated_at DESC, m.id ASC
+LIMIT 1`;
+
+/**
+ * 构造「默认语义向量模型」解析器（Change 8）。
+ *
+ * 与 `createModelConfigResolver` 的关键差异：**永远不抛错**。
+ * 未配置启用态 Embedding 模型时返回 `null`，API Key 解密失败 / 脏契约数据同样返回 `null`，
+ * 由调用方（章内语义召回、摘要向量刷新）静默降级为关键词召回，绝不让单章失败。
+ */
+export function createDefaultEmbeddingModelResolver(
+  executor: QueryExecutor,
+  encryptionKey: Buffer,
+): () => Promise<ResolvedModelConfig | null> {
+  return async (): Promise<ResolvedModelConfig | null> => {
+    const result = await executor.query<SmokeModelRow>(SQL_DEFAULT_EMBEDDING_MODEL);
+    const row = result.rows[0] ?? null;
+    if (!row) {
+      return null;
+    }
+
+    // 解密失败 / 脏契约数据一律降级为 null（错误消息不含密文 / 明文，无需上抛）。
+    try {
+      return buildResolvedConfig(row, decryptApiKey(row.api_key_encrypted, encryptionKey));
+    } catch {
+      return null;
+    }
+  };
+}
+
 async function findModelRow(
   executor: QueryExecutor,
   selector: ModelSelector,

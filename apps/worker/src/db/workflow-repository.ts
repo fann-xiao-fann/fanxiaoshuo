@@ -6,6 +6,9 @@ import {
   knowledgeCardCategorySchema,
   referenceBlueprintDataSchema,
   referencePlatformSchema,
+  storyLedgerEntryTypeSchema,
+  storyLedgerStatusSchema,
+  workflowAuditReportSchema,
   workflowDeslopReportSchema,
   workflowModeSchema,
   workflowPauseReasonSchema,
@@ -17,6 +20,7 @@ import {
   type ApiErrorCode,
   type ChapterBlueprint,
   type KnowledgeCardCategory,
+  type WorkflowAuditReport,
   type WorkflowDeslopReport,
   type WorkflowMode,
   type WorkflowPauseReason,
@@ -33,7 +37,9 @@ import type {
   ContextPrevChapterInput,
   ContextRecentSummaryInput,
   ContextReferenceBlueprintInput,
+  ContextStoryLedgerInput,
   ParsedExtractedSummary,
+  ParsedLedgerUpdate,
 } from '@fanxiaoshuo/agents';
 import type { Pool, QueryResultRow } from 'pg';
 import { WorkerJobError } from '../errors.js';
@@ -103,6 +109,8 @@ export interface WorkflowStepSnapshot {
   readonly blueprint: ChapterBlueprint | null;
   /** 本章去 AI 味前后对比报告（未执行去味 / 旧批次为 null） */
   readonly deslopReport: WorkflowDeslopReport | null;
+  /** 本章五维深度审校报告（仅 `deep_audit` 产出；其它模板 / 旧批次为 null） */
+  readonly auditReport?: WorkflowAuditReport | null;
 }
 
 /** 批次 + 有序步骤。 */
@@ -140,6 +148,11 @@ export interface ChapterContextData {
    * 可选字段以保持对既有调用方与测试夹具的向后兼容。
    */
   readonly referenceBlueprint?: ContextReferenceBlueprintInput | null;
+  /**
+   * 人物状态与伏笔账本活跃条目（Change 8，按 `updated_at DESC` 排序；无条目为空数组）。
+   * 可选字段以保持对既有调用方与测试夹具的向后兼容。
+   */
+  readonly storyLedger?: readonly ContextStoryLedgerInput[];
   readonly chapter: {
     readonly id: string;
     readonly title: string;
@@ -164,6 +177,8 @@ export interface StepCompletionData {
   readonly blueprint?: ChapterBlueprint | null;
   /** 本章去 AI 味前后对比报告（`viral_deslop` / `enableDeslop` 时落盘） */
   readonly deslopReport?: WorkflowDeslopReport | null;
+  /** 本章五维深度审校报告（`deep_audit` 时落盘 `audit_report_json`） */
+  readonly auditReport?: WorkflowAuditReport | null;
 }
 
 /** `markStepBlueprintReady` 参数（`blueprint_hitl` Phase A 单章蓝图落盘）。 */
@@ -268,6 +283,30 @@ export interface WorkflowStore {
   persistChapterWorkflowOutputs(
     input: PersistChapterOutputsInput,
   ): Promise<PersistChapterOutputsResult>;
+  /**
+   * 单事务幂等落盘记忆管家（`lorekeeper`）产出的账本增量（Change 8）。
+   *
+   * 以 `(book_id, entry_type, entity_name)` 为幂等键批量 upsert，返回实际写入条数；
+   * 同一人物 / 伏笔绝不随连载产生重复脏行（与设计文档第 3 节完全一致）。
+   *
+   * 声明为可选方法：既有内存 Fake 无需实现即可继续运行（逐章账本落盘自动跳过）。
+   */
+  upsertStoryLedgerEntries?(
+    bookId: string,
+    chapterId: string,
+    chapterTitle: string,
+    updates: readonly ParsedLedgerUpdate[],
+  ): Promise<number>;
+  /**
+   * 刷新单章摘要向量（Change 8）：写 `chapter_summaries.embedding` 与 `embedding_model_ref`。
+   *
+   * 声明为可选方法：未配置 Embedding 模型或内存 Fake 未实现时自动跳过，绝不影响章节完成。
+   */
+  updateChapterSummaryEmbedding?(
+    chapterId: string,
+    embedding: readonly number[],
+    modelRef: string,
+  ): Promise<void>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -318,7 +357,8 @@ SELECT
   critic_score,
   backup_revision_id,
   blueprint_json,
-  deslop_report_json
+  deslop_report_json,
+  audit_report_json
 FROM workflow_steps
 WHERE run_id = $1::uuid
 ORDER BY step_index ASC
@@ -454,6 +494,7 @@ SET
   backup_revision_id = $11,
   blueprint_json = COALESCE($12::jsonb, blueprint_json),
   deslop_report_json = $13::jsonb,
+  audit_report_json = $14::jsonb,
   error_code = NULL,
   error_message = NULL,
   finished_at = now(),
@@ -609,9 +650,20 @@ WHERE id = $1::uuid
 `.trim();
 
 const SELECT_SUMMARIES_SQL = `
-SELECT chapter_id, outline, summary, key_events
+SELECT chapter_id, outline, summary, key_events, embedding
 FROM chapter_summaries
 WHERE book_id = $1::uuid
+`.trim();
+
+/**
+ * 作品账本条目（Change 8）。
+ * 只读取上下文注入与账本校准所需列，按 `updated_at DESC` 让最近推进的伏笔优先入上下文。
+ */
+const SELECT_STORY_LEDGER_SQL = `
+SELECT id, entry_type, entity_name, status, summary, evidence, last_chapter_title
+FROM story_ledger_entries
+WHERE book_id = $1::uuid
+ORDER BY updated_at DESC, entity_name ASC
 `.trim();
 
 const SELECT_CHAPTER_FOR_UPDATE_SQL = `
@@ -670,6 +722,45 @@ SET
   updated_at = now()
 `.trim();
 
+/**
+ * 单条账本增量的幂等 Upsert（Change 8）。
+ * 唯一约束 `(book_id, entry_type, entity_name)` 由迁移 `0007_*.sql` 保证：
+ * 同一人物 / 伏笔永远只更新最新状态、摘要、证据与最近出场章节。
+ */
+const UPSERT_STORY_LEDGER_SQL = `
+INSERT INTO story_ledger_entries (
+  book_id,
+  entry_type,
+  entity_name,
+  status,
+  summary,
+  evidence,
+  last_chapter_id,
+  last_chapter_title,
+  source
+) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, 'ai')
+ON CONFLICT (book_id, entry_type, entity_name) DO UPDATE
+SET
+  status = EXCLUDED.status,
+  summary = EXCLUDED.summary,
+  evidence = EXCLUDED.evidence,
+  last_chapter_id = EXCLUDED.last_chapter_id,
+  last_chapter_title = EXCLUDED.last_chapter_title,
+  source = 'ai',
+  updated_at = now()
+RETURNING id
+`.trim();
+
+/** 刷新单章摘要向量（Change 8）：`vector` 列以 `"[v1,v2,...]"` 文本写入。 */
+const UPDATE_SUMMARY_EMBEDDING_SQL = `
+UPDATE chapter_summaries
+SET
+  embedding = $2::vector,
+  embedding_model_ref = $3,
+  updated_at = now()
+WHERE chapter_id = $1::uuid
+`.trim();
+
 /* -------------------------------------------------------------------------- */
 /*                                  行类型                                     */
 /* -------------------------------------------------------------------------- */
@@ -713,6 +804,7 @@ interface WorkflowStepRow extends QueryResultRow {
   readonly backup_revision_id: string | null;
   readonly blueprint_json: unknown;
   readonly deslop_report_json: unknown;
+  readonly audit_report_json: unknown;
 }
 
 interface WorkflowTotalsRow extends QueryResultRow {
@@ -780,6 +872,18 @@ interface SummaryRow extends QueryResultRow {
   readonly outline: string;
   readonly summary: string;
   readonly key_events: unknown;
+  /** pgvector 列（驱动层以 `"[0.1,0.2]"` 文本或数组返回） */
+  readonly embedding?: unknown;
+}
+
+interface StoryLedgerRow extends QueryResultRow {
+  readonly id: string;
+  readonly entry_type: string;
+  readonly entity_name: string;
+  readonly status: string;
+  readonly summary: string;
+  readonly evidence: string;
+  readonly last_chapter_title: string;
 }
 
 interface ReferenceBlueprintRow extends QueryResultRow {
@@ -1020,6 +1124,66 @@ function parseDeslopReport(value: unknown): WorkflowDeslopReport | null {
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * 五维深度审校报告归一化：脏数据 / 旧批次安全降级为 `null`。
+ * 审校报告只是质量展示增强，绝不允许因单条脏数据阻断整批运行。
+ */
+function parseAuditReport(value: unknown): WorkflowAuditReport | null {
+  const raw = parseJsonColumn(value);
+  if (raw === null) {
+    return null;
+  }
+  const parsed = workflowAuditReportSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * 账本条目归一化（Change 8）：
+ * 脏枚举值（未知 `entry_type` / `status`）的安全过滤——绝不因一条脏行阻断整批写作。
+ */
+function parseStoryLedgerEntries(
+  rows: readonly StoryLedgerRow[],
+): ContextStoryLedgerInput[] {
+  const entries: ContextStoryLedgerInput[] = [];
+  for (const row of rows) {
+    const parsedType = storyLedgerEntryTypeSchema.safeParse(row.entry_type);
+    const parsedStatus = storyLedgerStatusSchema.safeParse(row.status);
+    if (!parsedType.success || !parsedStatus.success) {
+      continue;
+    }
+    const entityName = typeof row.entity_name === 'string' ? row.entity_name.trim() : '';
+    if (entityName.length === 0) {
+      continue;
+    }
+    entries.push({
+      id: row.id,
+      entryType: parsedType.data,
+      entityName,
+      status: parsedStatus.data,
+      summary: typeof row.summary === 'string' ? row.summary : '',
+      evidence: typeof row.evidence === 'string' ? row.evidence : '',
+      lastChapterTitle: typeof row.last_chapter_title === 'string' ? row.last_chapter_title : '',
+    });
+  }
+  return entries;
+}
+
+/** 账本增量按 `(entry_type, entity_name)` 去重（后写优先），避免同一事务内重复 upsert。 */
+function dedupeLedgerUpdates(
+  updates: readonly ParsedLedgerUpdate[],
+): ParsedLedgerUpdate[] {
+  const deduped = new Map<string, ParsedLedgerUpdate>();
+  for (const update of updates) {
+    deduped.set(`${update.entryType}\u0000${update.entityName}`, update);
+  }
+  return [...deduped.values()];
+}
+
+/** pgvector 写入文本序列化：`[v1,v2,...]`（与 `vector` 列输入格式逐字对齐）。 */
+function serializeEmbedding(embedding: readonly number[]): string {
+  return `[${embedding.map((value) => (Number.isFinite(value) ? value : 0)).join(',')}]`;
+}
+
 /* -------------------------------------------------------------------------- */
 /*                                 生产实现                                    */
 /* -------------------------------------------------------------------------- */
@@ -1168,6 +1332,9 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
           data.deslopReport === undefined || data.deslopReport === null
             ? null
             : JSON.stringify(data.deslopReport),
+          data.auditReport === undefined || data.auditReport === null
+            ? null
+            : JSON.stringify(data.auditReport),
         ]);
         const result = await client.query<WorkflowTotalsRow>(RECOUNT_RUN_SQL, [
           runId,
@@ -1280,17 +1447,27 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
             ])
           : pool.query<ReferenceBlueprintRow>(SELECT_BOOK_REFERENCE_BLUEPRINT_SQL, [bookId]);
 
-      const [outlineResult, cardResult, volumeResult, chapterResult, summaryResult, blueprintResult] =
-        await Promise.all([
-          pool.query<BookOutlineRow>(SELECT_BOOK_OUTLINE_SQL, [bookId]),
-          pool.query<CardRow>(SELECT_CARDS_SQL, [bookId]),
-          pool.query<VolumeRow>(SELECT_VOLUMES_SQL, [bookId]),
-          pool.query<ChapterRow>(SELECT_CHAPTERS_SQL, [bookId]),
-          pool.query<SummaryRow>(SELECT_SUMMARIES_SQL, [bookId]),
-          blueprintQuery,
-        ]);
+      const [
+        outlineResult,
+        cardResult,
+        volumeResult,
+        chapterResult,
+        summaryResult,
+        blueprintResult,
+        ledgerResult,
+      ] = await Promise.all([
+        pool.query<BookOutlineRow>(SELECT_BOOK_OUTLINE_SQL, [bookId]),
+        pool.query<CardRow>(SELECT_CARDS_SQL, [bookId]),
+        pool.query<VolumeRow>(SELECT_VOLUMES_SQL, [bookId]),
+        pool.query<ChapterRow>(SELECT_CHAPTERS_SQL, [bookId]),
+        pool.query<SummaryRow>(SELECT_SUMMARIES_SQL, [bookId]),
+        blueprintQuery,
+        // Change 8：账本活跃条目并行装载（脏枚举值安全过滤，绝不阻断批次）。
+        pool.query<StoryLedgerRow>(SELECT_STORY_LEDGER_SQL, [bookId]),
+      ]);
 
       const referenceBlueprint = parseReferenceBlueprint(blueprintResult.rows[0]);
+      const storyLedger = parseStoryLedgerEntries(ledgerResult.rows);
 
       const outlineRow = outlineResult.rows[0];
       const bookOutline: ContextBookOutlineInput | null = outlineRow
@@ -1342,6 +1519,8 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
           chapterTitle: chapter.title,
           summary: text,
           ...(summary ? { keyEvents: toStringList(summary.key_events) } : {}),
+          // Change 8：摘要向量（未向量化 / 脏数据为 null）参与混合语义召回。
+          embedding: parseEmbedding(summary?.embedding),
         });
       }
 
@@ -1366,6 +1545,7 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
         recentSummaries: recentSummaries.slice(-MAX_RECENT_SUMMARIES_COUNT),
         prevChapter,
         referenceBlueprint,
+        storyLedger,
         chapter: {
           id: currentChapter.id,
           title: currentChapter.title,
@@ -1439,6 +1619,53 @@ export function createPgWorkflowStore(pool: Pool): WorkflowStore {
 
         return { backupRevisionId };
       });
+    },
+
+    async upsertStoryLedgerEntries(
+      bookId: string,
+      chapterId: string,
+      chapterTitle: string,
+      updates: readonly ParsedLedgerUpdate[],
+    ): Promise<number> {
+      const batches = dedupeLedgerUpdates(updates);
+      if (batches.length === 0) {
+        return 0;
+      }
+
+      // 单事务批量 upsert：账本增量要么全部生效，要么全部回滚（绝不半写）。
+      return inTransaction(async (client) => {
+        let written = 0;
+        for (const update of batches) {
+          const result = await client.query<{ id: string } & QueryResultRow>(UPSERT_STORY_LEDGER_SQL, [
+            bookId,
+            update.entryType,
+            update.entityName,
+            update.status,
+            update.summary,
+            update.evidence,
+            chapterId,
+            chapterTitle,
+          ]);
+          written += result.rows.length;
+        }
+        return written;
+      });
+    },
+
+    async updateChapterSummaryEmbedding(
+      chapterId: string,
+      embedding: readonly number[],
+      modelRef: string,
+    ): Promise<void> {
+      // 空向量写入会让 pgvector 直接报错：直接跳过，交由调用方保持降级。
+      if (embedding.length === 0 || modelRef.trim().length === 0) {
+        return;
+      }
+      await pool.query(UPDATE_SUMMARY_EMBEDDING_SQL, [
+        chapterId,
+        serializeEmbedding(embedding),
+        modelRef,
+      ]);
     },
   };
 }
@@ -1537,6 +1764,7 @@ function mapStep(row: WorkflowStepRow): WorkflowStepSnapshot {
     backupRevisionId: row.backup_revision_id,
     blueprint: parseChapterBlueprint(row.blueprint_json),
     deslopReport: parseDeslopReport(row.deslop_report_json),
+    auditReport: parseAuditReport(row.audit_report_json),
   };
 }
 
