@@ -1,4 +1,5 @@
-import { and, asc, eq, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, ne } from 'drizzle-orm';
+import { modelKindSchema } from '@fanxiaoshuo/shared';
 import type { Database } from '../../db/client.js';
 import { llmModels, llmProviders, type LlmModelRow } from '../../db/schema.js';
 import { isForeignKeyViolation } from '../../errors.js';
@@ -19,11 +20,14 @@ function toPrice(value: string | number | null | undefined): number {
 }
 
 export function mapModelRow(row: LlmModelRow): ModelRecord {
+  const parsedKind = modelKindSchema.safeParse(row.modelKind);
   return {
     id: row.id,
     providerId: row.providerId,
     modelId: row.modelId,
     displayName: row.displayName,
+    // 迁移前脏值 / 缺列统一归一为 `chat`，保证 100% 向后兼容
+    modelKind: parsedKind.success ? parsedKind.data : 'chat',
     contextWindow: row.contextWindow,
     inputPricePer1m: toPrice(row.inputPricePer1m),
     outputPricePer1m: toPrice(row.outputPricePer1m),
@@ -85,6 +89,7 @@ export function createDrizzleModelRepository(db: Database): ModelRepository {
           providerId: input.providerId,
           modelId: input.modelId,
           displayName: input.displayName,
+          modelKind: input.modelKind,
           contextWindow: input.contextWindow,
           inputPricePer1m: String(input.inputPricePer1m),
           outputPricePer1m: String(input.outputPricePer1m),
@@ -101,6 +106,7 @@ export function createDrizzleModelRepository(db: Database): ModelRepository {
       const values: Record<string, unknown> = { updatedAt: new Date() };
       if (patch.modelId !== undefined) values.modelId = patch.modelId;
       if (patch.displayName !== undefined) values.displayName = patch.displayName;
+      if (patch.modelKind !== undefined) values.modelKind = patch.modelKind;
       if (patch.contextWindow !== undefined) values.contextWindow = patch.contextWindow;
       if (patch.inputPricePer1m !== undefined) {
         values.inputPricePer1m = String(patch.inputPricePer1m);
@@ -131,6 +137,26 @@ export function createDrizzleModelRepository(db: Database): ModelRepository {
         }
         throw error;
       }
+    },
+
+    async findEnabledEmbeddingModels(): Promise<ModelWithProviderRecord[]> {
+      const rows = await db
+        .select({ model: llmModels, provider: llmProviders })
+        .from(llmModels)
+        .innerJoin(llmProviders, eq(llmModels.providerId, llmProviders.id))
+        .where(
+          and(
+            eq(llmModels.modelKind, 'embedding'),
+            eq(llmModels.isEnabled, true),
+            eq(llmProviders.isEnabled, true),
+          ),
+        )
+        .orderBy(desc(llmModels.updatedAt));
+
+      return rows.map((row) => ({
+        model: mapModelRow(row.model),
+        provider: mapProviderRow(row.provider),
+      }));
     },
   };
 }

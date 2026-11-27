@@ -12,6 +12,7 @@ import type {
   ModelRepository,
   ProviderRepository,
   ReferenceLibraryRepository,
+  StoryLedgerRepository,
   ToolboxRunRepository,
   UsageLogRepository,
   VolumeRepository,
@@ -64,6 +65,8 @@ export interface ServerDependencies {
   readonly toolboxRuns: ToolboxRunRepository;
   /** 参考书库仓储（参考书 / 样章 / 拆书蓝图 / 作品 ↔ 蓝图绑定） */
   readonly referenceLibrary: ReferenceLibraryRepository;
+  /** 人物状态与伏笔追踪账本仓储（Change 8，按 `(bookId, entryType, entityName)` 幂等） */
+  readonly storyLedger: StoryLedgerRepository;
   /** BullMQ `novel-workflows` 队列 Producer（载荷仅 `{ runId }`） */
   readonly workflowQueue: WorkflowQueue;
   /** Redis `workflowEvents` Pub/Sub 总线（Worker 广播与 SSE 转发共用） */

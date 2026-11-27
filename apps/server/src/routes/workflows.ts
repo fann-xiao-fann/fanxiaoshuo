@@ -105,6 +105,13 @@ export function requiredDraftingRoles(config: {
  * - `blueprint_hitl` 两阶段必定先用 `showrunner` 产蓝图、再用 `writer` 成文；
  * - 其余模板沿用运行模式推导（如 `outline_only` 仅需 `showrunner`）。
  */
+/**
+ * 依模板推导必需角色：
+ * - `blueprint_hitl` 两阶段必定先用 `showrunner` 产蓝图、再用 `writer` 成文；
+ * - `deep_audit` 即使 `enableSummary` 关闭也必定需要 `lorekeeper`（用于 `reconciling` 账本校准，
+ *   与 Worker 侧四阶闭环保持 100% 一致）；
+ * - 其余模板沿用运行模式推导（如 `outline_only` 仅需 `showrunner`）。
+ */
 export function requiredWorkflowRolesForTemplate(
   template: WorkflowTemplate,
   mode: CreateWorkflowRunInput['mode'],
@@ -113,7 +120,12 @@ export function requiredWorkflowRolesForTemplate(
   if (template === 'blueprint_hitl') {
     return ['showrunner', ...requiredDraftingRoles(config)];
   }
-  return requiredWorkflowRoles(mode, config);
+
+  const roles = requiredWorkflowRoles(mode, config);
+  if (template === 'deep_audit' && mode !== 'outline_only' && !roles.includes('lorekeeper')) {
+    return [...roles, 'lorekeeper'];
+  }
+  return roles;
 }
 
 /** 续跑 / 重试时按批次当前阶段推导必需角色（已批准的 `blueprint_hitl` Phase B 不再要求 `showrunner`）。 */

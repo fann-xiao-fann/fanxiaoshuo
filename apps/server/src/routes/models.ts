@@ -56,6 +56,7 @@ export function registerModelRoutes(app: FastifyInstance, deps: ServerDependenci
         providerId: input.providerId,
         modelId: input.modelId,
         displayName: input.displayName,
+        modelKind: input.modelKind,
         contextWindow: input.contextWindow ?? null,
         inputPricePer1m: input.inputPricePer1M,
         outputPricePer1m: input.outputPricePer1M,
@@ -101,6 +102,7 @@ export function registerModelRoutes(app: FastifyInstance, deps: ServerDependenci
     const patch: UpdateModelRecordPatch = {
       ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
       ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+      ...(input.modelKind !== undefined ? { modelKind: input.modelKind } : {}),
       ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
       ...(input.inputPricePer1M !== undefined
         ? { inputPricePer1m: input.inputPricePer1M }
@@ -212,7 +214,11 @@ export function registerModelRoutes(app: FastifyInstance, deps: ServerDependenci
     };
 
     // 网关内部保证成功 / 失败都调用 usageLogger，且错误文本已脱敏（绝不包含明文 Key）。
-    const result = await deps.gateway.testConnectivity(config, { usageLogger });
+    // Change 8：按 `modelKind` 分发——向量模型走 embedding 测通（回传维度），对话模型保持原逻辑。
+    const result =
+      model.modelKind === 'embedding'
+        ? await deps.gateway.testEmbeddingConnectivity(config, { usageLogger })
+        : await deps.gateway.testConnectivity(config, { usageLogger });
 
     return testModelResponseSchema.parse({
       ...result,

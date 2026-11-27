@@ -268,8 +268,89 @@ describe('Drizzle 迁移产物', () => {
       'ALTER TABLE "workflow_steps" ADD COLUMN "deslop_report_json" jsonb',
     );
 
-    // 增量迁移不得重建表 / 不得新增核心表（全库保持 18 张核心表）
+    // 增量迁移不得重建表（Change 8 新增第 19 张核心表前，全库保持 18 张）
     expect(sql).not.toContain('DROP TABLE "workflow_runs"');
     expect(sql).not.toContain('DROP TABLE "workflow_steps"');
+  });
+
+  it('SQL 覆盖 Change 8 增量迁移：model_kind / 摘要向量 / 审计报告与第 19 张核心表 story_ledger_entries', () => {
+    const sql = readSql();
+
+    // 1) llm_models.model_kind（旧行由默认值回填为 chat，100% 向后兼容）
+    expect(sql).toContain(
+      'ALTER TABLE "llm_models" ADD COLUMN "model_kind" text DEFAULT \'chat\' NOT NULL',
+    );
+
+    // 2) chapter_summaries 语义向量列与模型引用
+    expect(sql).toContain('ALTER TABLE "chapter_summaries" ADD COLUMN "embedding" vector');
+    expect(sql).toContain('ALTER TABLE "chapter_summaries" ADD COLUMN "embedding_model_ref" text');
+
+    // 3) workflow_steps 五维深度审校报告（仅 deep_audit 产出，旧批次为 null）
+    expect(sql).toContain('ALTER TABLE "workflow_steps" ADD COLUMN "audit_report_json" jsonb');
+
+    // 4) 第 19 张核心表
+    expect(sql).toContain('CREATE TABLE "story_ledger_entries"');
+
+    // 列定义严格对齐 design.md 第 2 节（Worker 原生 SQL 依赖相同列名）
+    expect(sql).toContain('"book_id" uuid NOT NULL');
+    expect(sql).toContain('"entry_type" varchar(32) NOT NULL');
+    expect(sql).toContain('"entity_name" varchar(120) NOT NULL');
+    expect(sql).toContain('"status" varchar(32) DEFAULT \'active\' NOT NULL');
+    expect(sql).toContain('"summary" text DEFAULT \'\' NOT NULL');
+    expect(sql).toContain('"evidence" text DEFAULT \'\' NOT NULL');
+    expect(sql).toContain('"last_chapter_id" uuid');
+    expect(sql).toContain('"last_chapter_title" varchar(120) DEFAULT \'\' NOT NULL');
+    expect(sql).toContain('"source" varchar(16) DEFAULT \'manual\' NOT NULL');
+    expect(sql).toContain('"created_at" timestamp with time zone DEFAULT now() NOT NULL');
+    expect(sql).toContain('"updated_at" timestamp with time zone DEFAULT now() NOT NULL');
+
+    // 唯一冲突键 + 查询索引
+    expect(sql).toContain('CREATE UNIQUE INDEX "story_ledger_book_type_entity_unique"');
+    expect(sql).toContain('("book_id","entry_type","entity_name")');
+    expect(sql).toContain('CREATE INDEX "story_ledger_book_type_status_idx"');
+    expect(sql).toContain('("book_id","entry_type","status")');
+
+    // 外键：删书级联清理账本，删章仅置空最近出场指针
+    expect(sql).toContain('story_ledger_entries_book_id_books_id_fk');
+    expect(sql).toContain('story_ledger_entries_last_chapter_id_chapters_id_fk');
+    expect(sql).toMatch(/story_ledger_entries_book_id_books_id_fk[\s\S]*ON DELETE cascade/);
+    expect(sql).toMatch(
+      /story_ledger_entries_last_chapter_id_chapters_id_fk[\s\S]*ON DELETE set null/,
+    );
+
+    // 增量迁移禁止任何 destructive DROP
+    expect(sql).not.toMatch(/DROP TABLE/);
+    expect(sql).not.toMatch(/DROP COLUMN/);
+  });
+
+  it('全部核心表累计 19 张（Change 1–8）', () => {
+    const sql = readSql();
+    const created = new Set(
+      [...sql.matchAll(/CREATE TABLE "([a-z_]+)"/g)].map((match) => match[1]),
+    );
+    expect(created.size).toBe(19);
+    for (const table of [
+      'llm_providers',
+      'llm_models',
+      'agent_role_bindings',
+      'llm_usage_logs',
+      'books',
+      'volumes',
+      'chapters',
+      'chapter_revisions',
+      'book_outlines',
+      'knowledge_cards',
+      'chapter_summaries',
+      'workflow_runs',
+      'workflow_steps',
+      'toolbox_runs',
+      'reference_books',
+      'reference_chapters',
+      'reference_blueprints',
+      'book_reference_bindings',
+      'story_ledger_entries',
+    ]) {
+      expect(created.has(table)).toBe(true);
+    }
   });
 });

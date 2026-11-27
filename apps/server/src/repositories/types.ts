@@ -5,12 +5,16 @@ import type {
   ChapterStatus,
   ChapterSummarySource,
   KnowledgeCardCategory,
+  ModelKind,
   ProviderProtocol,
   ReferenceBlueprintData,
   ReferenceBookMetrics,
   ReferencePlatform,
   ReferenceSourceType,
   RevisionSource,
+  StoryLedgerEntryType,
+  StoryLedgerSource,
+  StoryLedgerStatus,
   ToolboxInputs,
   ToolboxOutput,
   ToolboxRunStatus,
@@ -27,6 +31,7 @@ import type {
 } from '@fanxiaoshuo/shared';
 import type {
   ChapterBlueprint,
+  WorkflowAuditReport,
   WorkflowDeslopReport,
 } from '@fanxiaoshuo/shared';
 import type { AgentRoleBindingInputPayload, CreateProviderInput } from '@fanxiaoshuo/shared';
@@ -85,6 +90,8 @@ export interface ModelRecord {
   readonly providerId: string;
   readonly modelId: string;
   readonly displayName: string;
+  /** 模型能力分类（`chat` 对话写作 / `embedding` 语义向量） */
+  readonly modelKind: ModelKind;
   readonly contextWindow: number | null;
   readonly inputPricePer1m: number;
   readonly outputPricePer1m: number;
@@ -97,6 +104,7 @@ export interface CreateModelRecordInput {
   readonly providerId: string;
   readonly modelId: string;
   readonly displayName: string;
+  readonly modelKind: ModelKind;
   readonly contextWindow: number | null;
   readonly inputPricePer1m: number;
   readonly outputPricePer1m: number;
@@ -106,7 +114,13 @@ export interface CreateModelRecordInput {
 export type UpdateModelRecordPatch = Partial<
   Pick<
     ModelRecord,
-    'modelId' | 'displayName' | 'contextWindow' | 'inputPricePer1m' | 'outputPricePer1m' | 'isEnabled'
+    | 'modelId'
+    | 'displayName'
+    | 'modelKind'
+    | 'contextWindow'
+    | 'inputPricePer1m'
+    | 'outputPricePer1m'
+    | 'isEnabled'
   >
 >;
 
@@ -128,6 +142,11 @@ export interface ModelRepository {
   create(input: CreateModelRecordInput): Promise<ModelRecord>;
   update(id: string, patch: UpdateModelRecordPatch): Promise<ModelRecord | null>;
   delete(id: string): Promise<DeleteResult>;
+  /**
+   * 全部「可用」的语义向量模型：所属 Provider 启用 + 自身启用 + `modelKind === 'embedding'`，
+   * 按 `updatedAt DESC` 排序（首条即默认 Embedding 模型）。
+   */
+  findEnabledEmbeddingModels(): Promise<ModelWithProviderRecord[]>;
 }
 
 /** 角色绑定 + 关联模型/供应商摘要（用于角色路由面板）。 */
@@ -550,6 +569,11 @@ export interface KnowledgeCardRepository {
   update(id: string, patch: UpdateKnowledgeCardRecordPatch): Promise<KnowledgeCardRecord | null>;
   /** 删除成功返回 true，记录不存在返回 false。 */
   delete(id: string): Promise<boolean>;
+  /**
+   * 仅回写语义向量与模型引用（Change 8 索引重建），不触碰 `updatedAt` 之外的业务字段；
+   * 卡片不存在时静默忽略（并发删除后重建不应整体失败）。
+   */
+  updateEmbedding(cardId: string, embedding: number[], modelRef: string): Promise<void>;
 }
 
 /** 章节细纲与剧情摘要记录（`updatedAt` 为最近保存时间）。 */
@@ -561,6 +585,10 @@ export interface ChapterSummaryRecord {
   readonly keyEvents: string[];
   readonly charactersPresent: string[];
   readonly source: ChapterSummarySource;
+  /** 摘要语义向量（未向量化为 null） */
+  readonly embedding: number[] | null;
+  /** 生成该向量的模型引用 `provider/modelId` */
+  readonly embeddingModelRef: string | null;
   readonly updatedAt: Date;
 }
 
@@ -580,6 +608,8 @@ export interface ChapterSummaryRepository {
   listByBook(bookId: string): Promise<ChapterSummaryRecord[]>;
   /** 整条覆盖写入（不存在则插入），返回落盘后的记录。 */
   upsert(input: UpsertChapterSummaryRecordInput): Promise<ChapterSummaryRecord>;
+  /** 仅回写摘要向量与模型引用（Change 8 索引重建），记录不存在时静默忽略。 */
+  updateEmbedding(chapterId: string, embedding: number[], modelRef: string): Promise<void>;
 }
 
 /** 原子应用 AI 正文入参（字数已由服务端重算，`note` 用于快照备注）。 */
@@ -666,6 +696,8 @@ export interface WorkflowStepRecord {
   readonly blueprint: ChapterBlueprint | null;
   /** 本章去 AI 味前后对比报告（未执行 / 旧批次为 `null`） */
   readonly deslopReport: WorkflowDeslopReport | null;
+  /** 本章五维深度审校报告（仅 `deep_audit` 模板产出，否则为 `null`） */
+  readonly auditReport: WorkflowAuditReport | null;
   readonly outputWordCount: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
@@ -1044,4 +1076,76 @@ export interface ReferenceLibraryRepository {
   upsertBinding(bookId: string, blueprintId: string): Promise<BookReferenceBindingRecord>;
   /** 解绑作品蓝图；原本未绑定返回 false。 */
   deleteBinding(bookId: string): Promise<boolean>;
+}
+
+/* -------------------------------------------------------------------------- */
+/*        Change 8：人物状态与伏笔追踪账本（story_ledger_entries）        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 账本条目领域记录（`(bookId, entryType, entityName)` 幂等唯一）。
+ *
+ * 关键语义：人工维护（`manual`）与记忆管家 AI 校准（`ai`）共用同一行，
+ * 任何一次 upsert 都只更新最新状态 / 摘要 / 证据与最近出场章节。
+ */
+export interface StoryLedgerEntryRecord {
+  readonly id: string;
+  readonly bookId: string;
+  readonly entryType: StoryLedgerEntryType;
+  readonly entityName: string;
+  readonly status: StoryLedgerStatus;
+  readonly summary: string;
+  readonly evidence: string;
+  readonly lastChapterId: string | null;
+  readonly lastChapterTitle: string;
+  readonly source: StoryLedgerSource;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/** 账本列表筛选（`q` 在实体名称 / 摘要 / 证据上做大小写不敏感模糊匹配）。 */
+export interface StoryLedgerListFilter {
+  readonly entryType?: StoryLedgerEntryType | undefined;
+  readonly status?: StoryLedgerStatus | undefined;
+  readonly q?: string | undefined;
+}
+
+/** 幂等 upsert 入参（冲突键为 `(bookId, entryType, entityName)`）。 */
+export interface UpsertStoryLedgerEntryRecordInput {
+  readonly bookId: string;
+  readonly entryType: StoryLedgerEntryType;
+  readonly entityName: string;
+  readonly status: StoryLedgerStatus;
+  readonly summary: string;
+  readonly evidence: string;
+  readonly lastChapterId: string | null;
+  readonly lastChapterTitle: string;
+  readonly source: StoryLedgerSource;
+}
+
+/** 账本条目更新补丁（仅允许修改运行期状态类字段）。 */
+export type UpdateStoryLedgerEntryRecordPatch = Partial<
+  Pick<
+    StoryLedgerEntryRecord,
+    'status' | 'summary' | 'evidence' | 'lastChapterId' | 'lastChapterTitle'
+  >
+>;
+
+/**
+ * 账本仓储。
+ *
+ * 排序约定：`updatedAt DESC, entityName ASC`（最近变动的条目排最前，同名保持稳定）。
+ */
+export interface StoryLedgerRepository {
+  listByBook(bookId: string, filter?: StoryLedgerListFilter): Promise<StoryLedgerEntryRecord[]>;
+  findById(entryId: string): Promise<StoryLedgerEntryRecord | null>;
+  /** 按 `(bookId, entryType, entityName)` 幂等写入，返回落盘后的记录。 */
+  upsert(input: UpsertStoryLedgerEntryRecordInput): Promise<StoryLedgerEntryRecord>;
+  /** 更新单条；条目不存在返回 null。 */
+  update(
+    entryId: string,
+    patch: UpdateStoryLedgerEntryRecordPatch,
+  ): Promise<StoryLedgerEntryRecord | null>;
+  /** 删除成功返回 true，条目不存在返回 false。 */
+  delete(entryId: string): Promise<boolean>;
 }

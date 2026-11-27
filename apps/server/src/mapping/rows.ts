@@ -8,6 +8,7 @@ import type {
   ReferenceBlueprintRow,
   ReferenceBookRow,
   ReferenceChapterRow,
+  StoryLedgerEntryRow,
   ToolboxRunRow,
   VolumeRow,
   WorkflowRunRow,
@@ -28,6 +29,10 @@ import {
   toolboxRunStatusSchema,
   toolboxToolIdSchema,
   chapterBlueprintSchema,
+  storyLedgerEntryTypeSchema,
+  storyLedgerSourceSchema,
+  storyLedgerStatusSchema,
+  workflowAuditReportSchema,
   workflowDeslopReportSchema,
   workflowModeSchema,
   workflowPauseReasonSchema,
@@ -54,6 +59,7 @@ import type {
   ReferenceBookRecord,
   ReferenceChapterMetaRecord,
   ReferenceChapterRecord,
+  StoryLedgerEntryRecord,
   ToolboxRunRecord,
   VolumeRecord,
   WorkflowRunRecord,
@@ -223,6 +229,8 @@ export function mapChapterSummaryRow(row: ChapterSummaryRow): ChapterSummaryReco
     keyEvents: toStringArray(row.keyEvents),
     charactersPresent: toStringArray(row.charactersPresent),
     source: parsedSource.success ? parsedSource.data : FALLBACK_SUMMARY_SOURCE,
+    embedding: row.embedding ?? null,
+    embeddingModelRef: row.embeddingModelRef,
     updatedAt: row.updatedAt,
   };
 }
@@ -313,6 +321,7 @@ export function mapWorkflowStepRow(row: WorkflowStepRow): WorkflowStepRecord {
     // 旧批次 / 未规划为 null；脏 jsonb 退化为 null，避免详情接口整体 500
     blueprint: parseBlueprintOrNull(row.blueprintJson),
     deslopReport: parseDeslopReportOrNull(row.deslopReportJson),
+    auditReport: parseAuditReportOrNull(row.auditReportJson),
     outputWordCount: row.outputWordCount,
     inputTokens: row.inputTokens,
     outputTokens: row.outputTokens,
@@ -349,6 +358,17 @@ function parseDeslopReportOrNull(
     return null;
   }
   const parsed = workflowDeslopReportSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** `audit_report_json` → 五维深度审校报告；`null` / 脏值统一退化为 `null`。 */
+function parseAuditReportOrNull(
+  value: unknown,
+): WorkflowStepRecord['auditReport'] {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const parsed = workflowAuditReportSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 
@@ -522,6 +542,37 @@ export function mapReferenceBlueprintRow(row: ReferenceBlueprintRow): ReferenceB
     inputTokens: row.inputTokens,
     outputTokens: row.outputTokens,
     estimatedCostUsd: parseNumeric(row.estimatedCostUsd),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*      Change 8：人物状态与伏笔追踪账本行 → 领域记录（脏数据兜底）      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * `story_ledger_entries` 行 → 领域记录。
+ *
+ * `entryType` / `status` / `source` 均为受控枚举列，脏值回退到最保守的可用取值，
+ * 避免单条历史脏数据让整个账本面板 500。
+ */
+export function mapStoryLedgerEntryRow(row: StoryLedgerEntryRow): StoryLedgerEntryRecord {
+  const parsedType = storyLedgerEntryTypeSchema.safeParse(row.entryType);
+  const parsedStatus = storyLedgerStatusSchema.safeParse(row.status);
+  const parsedSource = storyLedgerSourceSchema.safeParse(row.source);
+
+  return {
+    id: row.id,
+    bookId: row.bookId,
+    entryType: parsedType.success ? parsedType.data : 'character_state',
+    entityName: row.entityName,
+    status: parsedStatus.success ? parsedStatus.data : 'active',
+    summary: row.summary,
+    evidence: row.evidence,
+    lastChapterId: row.lastChapterId,
+    lastChapterTitle: row.lastChapterTitle,
+    source: parsedSource.success ? parsedSource.data : 'manual',
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

@@ -50,6 +50,13 @@
       "when": 1795686304023,
       "tag": "0006_clumsy_dragon_man",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795741199275,
+      "tag": "0007_chief_madrox",
+      "breakpoints": true
     }
   ]
 }

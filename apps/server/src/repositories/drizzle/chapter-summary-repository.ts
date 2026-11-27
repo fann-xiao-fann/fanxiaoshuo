@@ -51,6 +51,9 @@ export function createDrizzleChapterSummaryRepository(db: Database): ChapterSumm
             keyEvents: input.keyEvents,
             charactersPresent: input.charactersPresent,
             source: input.source,
+            // 摘要内容已变化，旧向量作废（下次 reindex 重建）
+            embedding: null,
+            embeddingModelRef: null,
             updatedAt,
           },
         })
@@ -60,6 +63,13 @@ export function createDrizzleChapterSummaryRepository(db: Database): ChapterSumm
         throw new Error('章节摘要保存失败：数据库未返回记录。');
       }
       return mapChapterSummaryRow(row);
+    },
+
+    async updateEmbedding(chapterId: string, embedding: number[], modelRef: string) {
+      await db
+        .update(chapterSummaries)
+        .set({ embedding, embeddingModelRef: modelRef, updatedAt: new Date() })
+        .where(eq(chapterSummaries.chapterId, chapterId));
     },
   };
 }
