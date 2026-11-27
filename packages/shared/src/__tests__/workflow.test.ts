@@ -51,6 +51,9 @@ import {
   createWorkflowRunSchema,
   resumeWorkflowRunSchema,
   updateWorkflowStepBlueprintSchema,
+  WORKFLOW_AUDIT_DIMENSION_LABELS,
+  workflowAuditDimensionsSchema,
+  workflowAuditReportSchema,
   workflowDeslopReportSchema,
   workflowEventSchema,
   workflowJobPayloadSchema,
@@ -197,30 +200,34 @@ describe('Change 4 批量流水线领域常量', () => {
     expect(workflowStepStatusSchema.safeParse('reworking').success).toBe(false);
   });
 
-  it('步骤阶段共 11 种且中文展示名完整', () => {
+  it('步骤阶段共 13 种且中文展示名完整', () => {
     expect(WORKFLOW_STEP_STAGES).toEqual([
       'idle',
       'planning',
       'blueprint_ready',
       'writing',
+      'editing',
       'segmenting',
       'refining',
       'reviewing',
       'reworking',
       'deslopping',
       'summarizing',
+      'reconciling',
       'done',
     ]);
     expect(Object.keys(WORKFLOW_STEP_STAGE_LABELS)).toHaveLength(WORKFLOW_STEP_STAGES.length);
     expect(WORKFLOW_STEP_STAGE_LABELS.planning).toBe('规划细纲');
     expect(WORKFLOW_STEP_STAGE_LABELS.blueprint_ready).toBe('蓝图待审核');
     expect(WORKFLOW_STEP_STAGE_LABELS.writing).toBe('撰写正文');
+    expect(WORKFLOW_STEP_STAGE_LABELS.editing).toBe('编辑精修');
     expect(WORKFLOW_STEP_STAGE_LABELS.segmenting).toBe('分段成文');
     expect(WORKFLOW_STEP_STAGE_LABELS.refining).toBe('片段精修');
     expect(WORKFLOW_STEP_STAGE_LABELS.reviewing).toBe('审稿质检');
     expect(WORKFLOW_STEP_STAGE_LABELS.reworking).toBe('按意见返工');
     expect(WORKFLOW_STEP_STAGE_LABELS.deslopping).toBe('去 AI 味精修');
     expect(WORKFLOW_STEP_STAGE_LABELS.summarizing).toBe('提炼摘要');
+    expect(WORKFLOW_STEP_STAGE_LABELS.reconciling).toBe('记忆校准');
 
     for (const stage of WORKFLOW_STEP_STAGES) {
       expect(workflowStepStageSchema.safeParse(stage).success).toBe(true);
@@ -942,17 +949,19 @@ describe('workflowEventSchema', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('Change 7 声明式工作流模板目录', () => {
-  it('4 套模板顺序、中文名与定义数量符合设计文档', () => {
+  it('5 套模板顺序、中文名与定义数量符合设计文档', () => {
     expect(WORKFLOW_TEMPLATES).toEqual([
       'standard',
       'deconstruct_imitate',
       'blueprint_hitl',
       'viral_deslop',
+      'deep_audit',
     ]);
     expect(WORKFLOW_TEMPLATE_LABELS.standard).toBe('标准写书流水线');
     expect(WORKFLOW_TEMPLATE_LABELS.deconstruct_imitate).toBe('拆书仿写分段流');
     expect(WORKFLOW_TEMPLATE_LABELS.blueprint_hitl).toBe('蓝图人审协同流');
     expect(WORKFLOW_TEMPLATE_LABELS.viral_deslop).toBe('爆款节奏与去 AI 味流');
+    expect(WORKFLOW_TEMPLATE_LABELS.deep_audit).toBe('深度四阶质检流');
     expect(WORKFLOW_TEMPLATE_DEFINITIONS).toHaveLength(WORKFLOW_TEMPLATES.length);
 
     for (const template of WORKFLOW_TEMPLATES) {
@@ -971,17 +980,20 @@ describe('Change 7 声明式工作流模板目录', () => {
     expect(getWorkflowTemplateDefinition('deconstruct_imitate').requiresBlueprint).toBe(true);
     expect(getWorkflowTemplateDefinition('blueprint_hitl').requiresBlueprint).toBe(false);
     expect(getWorkflowTemplateDefinition('viral_deslop').requiresBlueprint).toBe(false);
+    expect(getWorkflowTemplateDefinition('deep_audit').requiresBlueprint).toBe(false);
 
     // 仅蓝图人审协同流支持人工审核门禁
     expect(getWorkflowTemplateDefinition('blueprint_hitl').supportsApprovalGate).toBe(true);
     expect(getWorkflowTemplateDefinition('standard').supportsApprovalGate).toBe(false);
     expect(getWorkflowTemplateDefinition('deconstruct_imitate').supportsApprovalGate).toBe(false);
     expect(getWorkflowTemplateDefinition('viral_deslop').supportsApprovalGate).toBe(false);
+    expect(getWorkflowTemplateDefinition('deep_audit').supportsApprovalGate).toBe(false);
 
     // 仅爆款去 AI 味流默认开启去味
     expect(getWorkflowTemplateDefinition('viral_deslop').enablesDeslopByDefault).toBe(true);
     expect(getWorkflowTemplateDefinition('standard').enablesDeslopByDefault).toBe(false);
     expect(getWorkflowTemplateDefinition('blueprint_hitl').enablesDeslopByDefault).toBe(false);
+    expect(getWorkflowTemplateDefinition('deep_audit').enablesDeslopByDefault).toBe(false);
 
     for (const definition of WORKFLOW_TEMPLATE_DEFINITIONS) {
       expect(definition.name).toBe(WORKFLOW_TEMPLATE_LABELS[definition.id]);
@@ -997,12 +1009,13 @@ describe('Change 7 声明式工作流模板目录', () => {
     expect(() => getWorkflowTemplateDefinition('auto_flow' as TemplateId)).toThrow(/未知工作流模板/);
   });
 
-  it('workflowTemplatesResponseSchema 接受 4 套模板目录并拒绝未知字段', () => {
+  it('workflowTemplatesResponseSchema 接受 5 套模板目录并拒绝未知字段', () => {
     const parsed = workflowTemplatesResponseSchema.parse({
       templates: WORKFLOW_TEMPLATE_DEFINITIONS,
     });
-    expect(parsed.templates).toHaveLength(4);
+    expect(parsed.templates).toHaveLength(5);
     expect(parsed.templates[0]?.id).toBe('standard');
+    expect(parsed.templates[4]?.id).toBe('deep_audit');
 
     expect(workflowTemplatesResponseSchema.safeParse({ templates: [] }).success).toBe(true);
     expect(workflowTemplatesResponseSchema.safeParse({ templates: 'nope' }).success).toBe(false);
@@ -1200,3 +1213,155 @@ describe('Change 7 updateWorkflowStepBlueprintSchema / approveWorkflowRunSchema'
   });
 });
 
+
+/* -------------------------------------------------------------------------- */
+/*                    Change 8 深度四阶质检流（deep_audit）契约                 */
+/* -------------------------------------------------------------------------- */
+
+describe('Change 8 deep_audit 模板与编辑 / 记忆校准阶段', () => {
+  it('第 5 套模板 deep_audit 的元数据与差异标记符合契约', () => {
+    const definition = getWorkflowTemplateDefinition('deep_audit');
+    expect(definition.id).toBe('deep_audit');
+    expect(definition.name).toBe('深度四阶质检流');
+    expect(definition.tagline).toBe('执笔→精修→五维审校→记忆账本');
+    expect(definition.description).toContain('记忆管家');
+    expect(definition.requiresBlueprint).toBe(false);
+    expect(definition.supportsApprovalGate).toBe(false);
+    expect(definition.enablesDeslopByDefault).toBe(false);
+    expect(definition.defaultMode).toBe('full_pipeline');
+    // 既有 4 套模板顺序零改动
+    expect(WORKFLOW_TEMPLATE_DEFINITIONS.slice(0, 4).map((item) => item.id)).toEqual([
+      'standard',
+      'deconstruct_imitate',
+      'blueprint_hitl',
+      'viral_deslop',
+    ]);
+  });
+
+  it('editing 紧随 writing、reconciling 紧随 summarizing', () => {
+    const stages = [...WORKFLOW_STEP_STAGES];
+    expect(stages.indexOf('editing')).toBe(stages.indexOf('writing') + 1);
+    expect(stages.indexOf('reconciling')).toBe(stages.indexOf('summarizing') + 1);
+    expect(WORKFLOW_STEP_STAGE_LABELS.editing).toBe('编辑精修');
+    expect(WORKFLOW_STEP_STAGE_LABELS.reconciling).toBe('记忆校准');
+    expect(workflowStepStageSchema.safeParse('editing').success).toBe(true);
+    expect(workflowStepStageSchema.safeParse('reconciling').success).toBe(true);
+  });
+});
+
+describe('Change 8 workflowAuditDimensionsSchema / workflowAuditReportSchema', () => {
+  const dimensionsFixture = {
+    consistency: 88,
+    pacing: 76,
+    characterVoice: 92,
+    hookStrength: 81,
+    proseQuality: 85,
+  };
+
+  const reportFixture = {
+    overallScore: 84,
+    passed: true,
+    dimensions: dimensionsFixture,
+    summary: '整体一致性与人物口吻优秀，中段节奏略拖。',
+    issues: ['第二拍对话信息量偏低'],
+    ledgerUpdatesCount: 3,
+  };
+
+  it('五个维度中文标签与 schema 键 100% 对齐', () => {
+    expect(Object.keys(WORKFLOW_AUDIT_DIMENSION_LABELS)).toEqual([
+      'consistency',
+      'pacing',
+      'characterVoice',
+      'hookStrength',
+      'proseQuality',
+    ]);
+    expect(WORKFLOW_AUDIT_DIMENSION_LABELS.consistency).toBe('设定一致性');
+    expect(WORKFLOW_AUDIT_DIMENSION_LABELS.pacing).toBe('叙事节奏');
+    expect(WORKFLOW_AUDIT_DIMENSION_LABELS.characterVoice).toBe('人物口吻');
+    expect(WORKFLOW_AUDIT_DIMENSION_LABELS.hookStrength).toBe('钩子张力');
+    expect(WORKFLOW_AUDIT_DIMENSION_LABELS.proseQuality).toBe('文笔质感');
+  });
+
+  it('接受完整五维审校报告', () => {
+    const parsed = workflowAuditReportSchema.parse(reportFixture);
+    expect(parsed.overallScore).toBe(84);
+    expect(parsed.passed).toBe(true);
+    expect(parsed.dimensions.hookStrength).toBe(81);
+    expect(parsed.summary).toContain('节奏');
+    expect(parsed.issues).toHaveLength(1);
+    expect(parsed.ledgerUpdatesCount).toBe(3);
+  });
+
+  it('summary / issues / ledgerUpdatesCount 缺省补默认值', () => {
+    const parsed = workflowAuditReportSchema.parse({
+      overallScore: 0,
+      passed: false,
+      dimensions: {
+        consistency: 0,
+        pacing: 0,
+        characterVoice: 0,
+        hookStrength: 0,
+        proseQuality: 0,
+      },
+    });
+    expect(parsed.summary).toBe('');
+    expect(parsed.issues).toEqual([]);
+    expect(parsed.ledgerUpdatesCount).toBe(0);
+  });
+
+  it('拒绝越界维度分、缺失维度、负账本计数与未知字段', () => {
+    expect(
+      workflowAuditDimensionsSchema.safeParse({ ...dimensionsFixture, consistency: 101 }).success,
+    ).toBe(false);
+    expect(
+      workflowAuditDimensionsSchema.safeParse({ ...dimensionsFixture, pacing: -1 }).success,
+    ).toBe(false);
+    expect(
+      workflowAuditDimensionsSchema.safeParse({ ...dimensionsFixture, proseQuality: 88.5 }).success,
+    ).toBe(false);
+    expect(
+      workflowAuditDimensionsSchema.safeParse({
+        consistency: 80,
+        pacing: 80,
+        characterVoice: 80,
+        hookStrength: 80,
+      }).success,
+    ).toBe(false);
+    expect(
+      workflowAuditDimensionsSchema.safeParse({ ...dimensionsFixture, extra: 1 }).success,
+    ).toBe(false);
+
+    expect(workflowAuditReportSchema.safeParse({ ...reportFixture, overallScore: 101 }).success).toBe(
+      false,
+    );
+    expect(
+      workflowAuditReportSchema.safeParse({ ...reportFixture, ledgerUpdatesCount: -1 }).success,
+    ).toBe(false);
+    expect(
+      workflowAuditReportSchema.safeParse({ ...reportFixture, summary: 'x'.repeat(2001) }).success,
+    ).toBe(false);
+    expect(
+      workflowAuditReportSchema.safeParse({ ...reportFixture, issues: ['x'.repeat(501)] }).success,
+    ).toBe(false);
+    expect(workflowAuditReportSchema.safeParse({ ...reportFixture, extra: 1 }).success).toBe(false);
+  });
+
+  it('workflowStepDtoSchema.auditReport 缺省为 null（旧数据 100% 向后兼容）', () => {
+    const legacy = workflowStepDtoSchema.parse(stepFixture);
+    expect(legacy.auditReport).toBeNull();
+    expect(legacy.deslopReport).toBeNull();
+    expect(legacy.blueprint).toBeNull();
+  });
+
+  it('deep_audit 步骤可携带五维审校报告与 editing / reconciling 阶段', () => {
+    const parsed = workflowStepDtoSchema.parse({
+      ...stepFixture,
+      stage: 'reconciling',
+      auditReport: reportFixture,
+    });
+    expect(parsed.stage).toBe('reconciling');
+    expect(parsed.auditReport?.overallScore).toBe(84);
+    expect(parsed.auditReport?.dimensions.proseQuality).toBe(85);
+    expect(parsed.auditReport?.ledgerUpdatesCount).toBe(3);
+  });
+});

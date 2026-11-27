@@ -35,3 +35,4 @@ export * from './schemas/library.js';
 export * from './schemas/ai-writer.js';
 export * from './schemas/toolbox.js';
 export * from './schemas/workflow.js';
+export * from './schemas/memory.js';

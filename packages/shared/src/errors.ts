@@ -83,6 +83,10 @@ export const API_ERROR_CODES = {
   REFERENCE_IMPORT_INVALID: 'REFERENCE_IMPORT_INVALID',
   /** 拆书仿写模板缺少可用的参考拆书蓝图（未显式指定且书籍未绑定） */
   REFERENCE_BLUEPRINT_REQUIRED: 'REFERENCE_BLUEPRINT_REQUIRED',
+  /** 全书语义索引重建缺少启用中的语义向量模型 */
+  EMBEDDING_MODEL_NOT_CONFIGURED: 'EMBEDDING_MODEL_NOT_CONFIGURED',
+  /** 账本条目不存在（或不属于目标书籍） */
+  STORY_LEDGER_ENTRY_NOT_FOUND: 'STORY_LEDGER_ENTRY_NOT_FOUND',
 } as const;
 
 export type ApiErrorCode = keyof typeof API_ERROR_CODES;
@@ -136,6 +140,8 @@ export const API_ERROR_HTTP_STATUS: Record<ApiErrorCode, number> = {
   REFERENCE_BLUEPRINT_NOT_FOUND: 404,
   REFERENCE_IMPORT_INVALID: 400,
   REFERENCE_BLUEPRINT_REQUIRED: 409,
+  EMBEDDING_MODEL_NOT_CONFIGURED: 409,
+  STORY_LEDGER_ENTRY_NOT_FOUND: 404,
 };
 
 /** 字段级校验问题（由 ZodError.issues 投影而来，路径用 `.` 连接）。 */

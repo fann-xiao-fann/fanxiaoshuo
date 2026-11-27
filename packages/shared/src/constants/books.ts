@@ -74,28 +74,57 @@ export const REVISION_SOURCE_LABELS = {
 /*                                  导出格式                                   */
 /* -------------------------------------------------------------------------- */
 
-/** 整本导出格式：纯文本 / Markdown。 */
-export const EXPORT_FORMATS = ['txt', 'md'] as const;
+/**
+ * 整本导出格式：
+ * - `txt`：纯文本；
+ * - `md`：Markdown；
+ * - `fanqie`：番茄小说平台排版 TXT（全角首行缩进 + 段落空行）；
+ * - `qidian`：起点中文网排版 TXT（分卷分隔标题 + 紧凑段落）。
+ */
+export const EXPORT_FORMATS = ['txt', 'md', 'fanqie', 'qidian'] as const;
 
 export const exportFormatSchema = z.enum(EXPORT_FORMATS);
 
 export type ExportFormat = z.infer<typeof exportFormatSchema>;
 
-/** 导出格式元信息：文件扩展名与响应 `Content-Type`（服务端下载头唯一来源）。 */
+/**
+ * 导出格式元信息：文件扩展名、响应 `Content-Type` 与下载文件名后缀
+ * （服务端下载头与前端导出菜单的唯一来源）。
+ * `txt` / `md` 为无后缀的通用格式（`fileSuffix: ''`），平台排版格式追加平台标识。
+ */
 export const EXPORT_FORMAT_META = {
   txt: {
     label: '纯文本',
     extension: 'txt',
     contentType: 'text/plain; charset=utf-8',
+    fileSuffix: '',
   },
   md: {
     label: 'Markdown',
     extension: 'md',
     contentType: 'text/markdown; charset=utf-8',
+    fileSuffix: '',
+  },
+  fanqie: {
+    label: '番茄小说排版 TXT',
+    extension: 'txt',
+    contentType: 'text/plain; charset=utf-8',
+    fileSuffix: '-番茄排版',
+  },
+  qidian: {
+    label: '起点中文网排版 TXT',
+    extension: 'txt',
+    contentType: 'text/plain; charset=utf-8',
+    fileSuffix: '-起点排版',
   },
 } as const satisfies Record<
   ExportFormat,
-  { readonly label: string; readonly extension: string; readonly contentType: string }
+  {
+    readonly label: string;
+    readonly extension: string;
+    readonly contentType: string;
+    readonly fileSuffix: string;
+  }
 >;
 
 /* -------------------------------------------------------------------------- */

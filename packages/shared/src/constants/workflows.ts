@@ -36,17 +36,19 @@ export const WORKFLOW_MODE_LABELS = {
 /* -------------------------------------------------------------------------- */
 
 /**
- * 4 套可插拔流派模板：
+ * 5 套可插拔流派模板：
  * - `standard`：Change 4 既有标准写书流水线（默认，100% 向后兼容）；
  * - `deconstruct_imitate`：拆书仿写分段流（绑参考蓝图，按叙事节拍分段起草 + 衔接精修）；
  * - `blueprint_hitl`：蓝图人审协同流（Phase A 只产蓝图，人工审核放行后 Phase B 成文）；
- * - `viral_deslop`：爆款节奏与去 AI 味流（平台风味注入 + 确定性套话扫描与定向精修）。
+ * - `viral_deslop`：爆款节奏与去 AI 味流（平台风味注入 + 确定性套话扫描与定向精修）；
+ * - `deep_audit`：深度四阶质检流（执笔 → 编辑精修 → 五维审校 → 记忆校准）。
  */
 export const WORKFLOW_TEMPLATES = [
   'standard',
   'deconstruct_imitate',
   'blueprint_hitl',
   'viral_deslop',
+  'deep_audit',
 ] as const;
 
 export const workflowTemplateSchema = z.enum(WORKFLOW_TEMPLATES);
@@ -59,6 +61,7 @@ export const WORKFLOW_TEMPLATE_LABELS = {
   deconstruct_imitate: '拆书仿写分段流',
   blueprint_hitl: '蓝图人审协同流',
   viral_deslop: '爆款节奏与去 AI 味流',
+  deep_audit: '深度四阶质检流',
 } as const satisfies Record<WorkflowTemplate, string>;
 
 /**
@@ -84,7 +87,7 @@ export interface WorkflowTemplateDefinition {
   readonly defaultMode: WorkflowMode;
 }
 
-/** 4 套模板的声明式元数据（顺序与 `WORKFLOW_TEMPLATES` 保持一致）。 */
+/** 5 套模板的声明式元数据（顺序与 `WORKFLOW_TEMPLATES` 保持一致）。 */
 export const WORKFLOW_TEMPLATE_DEFINITIONS: readonly WorkflowTemplateDefinition[] = [
   {
     id: 'standard',
@@ -128,6 +131,17 @@ export const WORKFLOW_TEMPLATE_DEFINITIONS: readonly WorkflowTemplateDefinition[
     requiresBlueprint: false,
     supportsApprovalGate: false,
     enablesDeslopByDefault: true,
+    defaultMode: 'full_pipeline',
+  },
+  {
+    id: 'deep_audit',
+    name: WORKFLOW_TEMPLATE_LABELS.deep_audit,
+    tagline: '执笔→精修→五维审校→记忆账本',
+    description:
+      'OpenNovel 风格四阶段深度闭环：执笔成文 → 编辑逐句精修 → 五维结构化审校与定向返工 → 记忆管家自动校准人物状态与伏笔账本。',
+    requiresBlueprint: false,
+    supportsApprovalGate: false,
+    enablesDeslopByDefault: false,
     defaultMode: 'full_pipeline',
   },
 ];
@@ -223,12 +237,16 @@ export const WORKFLOW_STEP_STAGES = [
   'planning',
   'blueprint_ready',
   'writing',
+  /** Change 8：深度四阶质检流的编辑逐句精修 */
+  'editing',
   'segmenting',
   'refining',
   'reviewing',
   'reworking',
   'deslopping',
   'summarizing',
+  /** Change 8：记忆管家校准人物状态与伏笔账本 */
+  'reconciling',
   'done',
 ] as const;
 
@@ -242,12 +260,14 @@ export const WORKFLOW_STEP_STAGE_LABELS = {
   planning: '规划细纲',
   blueprint_ready: '蓝图待审核',
   writing: '撰写正文',
+  editing: '编辑精修',
   segmenting: '分段成文',
   refining: '片段精修',
   reviewing: '审稿质检',
   reworking: '按意见返工',
   deslopping: '去 AI 味精修',
   summarizing: '提炼摘要',
+  reconciling: '记忆校准',
   done: '完成',
 } as const satisfies Record<WorkflowStepStage, string>;
 

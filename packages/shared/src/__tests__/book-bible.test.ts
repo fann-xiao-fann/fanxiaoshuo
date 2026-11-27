@@ -458,6 +458,30 @@ describe('chapterSummaryDtoSchema', () => {
     ).toBe(false);
     expect(chapterSummaryDtoSchema.safeParse(chapterSummaryDto({ keyEvents: [''] })).success).toBe(false);
   });
+
+  it('Change 8：向量元数据缺省为未索引（旧调用方零改动）', () => {
+    const parsed = chapterSummaryDtoSchema.parse(chapterSummaryDto());
+    expect(parsed.hasEmbedding).toBe(false);
+    expect(parsed.embeddingModelRef).toBeNull();
+  });
+
+  it('Change 8：可携带已向量化的模型引用并拒绝超长引用', () => {
+    const parsed = chapterSummaryDtoSchema.parse(
+      chapterSummaryDto({ hasEmbedding: true, embeddingModelRef: 'local/bge-m3' }),
+    );
+    expect(parsed.hasEmbedding).toBe(true);
+    expect(parsed.embeddingModelRef).toBe('local/bge-m3');
+    expect(
+      chapterSummaryDtoSchema.safeParse(
+        chapterSummaryDto({ hasEmbedding: 'yes' }),
+      ).success,
+    ).toBe(false);
+    expect(
+      chapterSummaryDtoSchema.safeParse(
+        chapterSummaryDto({ embeddingModelRef: 'x'.repeat(257) }),
+      ).success,
+    ).toBe(false);
+  });
 });
 
 describe('upsertChapterSummarySchema', () => {

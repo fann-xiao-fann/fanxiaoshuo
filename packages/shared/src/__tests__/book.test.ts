@@ -52,7 +52,7 @@ describe('书籍 / 章节 / 快照 / 导出枚举与中文展示名', () => {
     expect(BOOK_STATUSES).toEqual(['draft', 'ongoing', 'completed', 'archived']);
     expect(CHAPTER_STATUSES).toEqual(['outline', 'draft', 'reviewing', 'final']);
     expect(REVISION_SOURCES).toEqual(['manual', 'auto', 'restore', 'ai']);
-    expect(EXPORT_FORMATS).toEqual(['txt', 'md']);
+    expect(EXPORT_FORMATS).toEqual(['txt', 'md', 'fanqie', 'qidian']);
   });
 
   it('中文展示名覆盖全部枚举值且非空', () => {
@@ -97,6 +97,29 @@ describe('书籍 / 章节 / 快照 / 导出枚举与中文展示名', () => {
     expect(EXPORT_FORMAT_META.md.contentType).toBe('text/markdown; charset=utf-8');
     expect(EXPORT_FORMAT_META.txt.extension).toBe('txt');
     expect(EXPORT_FORMAT_META.md.extension).toBe('md');
+  });
+
+  it('Change 8：新增番茄 / 起点平台排版导出元信息且 txt / md 保持兼容', () => {
+    expect(Object.keys(EXPORT_FORMAT_META)).toEqual([...EXPORT_FORMATS]);
+    // 既有格式零改动（仅追加空的 fileSuffix）
+    expect(EXPORT_FORMAT_META.txt.label).toBe('纯文本');
+    expect(EXPORT_FORMAT_META.md.label).toBe('Markdown');
+    expect(EXPORT_FORMAT_META.txt.fileSuffix).toBe('');
+    expect(EXPORT_FORMAT_META.md.fileSuffix).toBe('');
+
+    expect(EXPORT_FORMAT_META.fanqie.label).toBe('番茄小说排版 TXT');
+    expect(EXPORT_FORMAT_META.fanqie.extension).toBe('txt');
+    expect(EXPORT_FORMAT_META.fanqie.contentType).toBe('text/plain; charset=utf-8');
+    expect(EXPORT_FORMAT_META.fanqie.fileSuffix).toBe('-番茄排版');
+
+    expect(EXPORT_FORMAT_META.qidian.label).toBe('起点中文网排版 TXT');
+    expect(EXPORT_FORMAT_META.qidian.extension).toBe('txt');
+    expect(EXPORT_FORMAT_META.qidian.contentType).toBe('text/plain; charset=utf-8');
+    expect(EXPORT_FORMAT_META.qidian.fileSuffix).toBe('-起点排版');
+
+    expect(exportFormatSchema.safeParse('fanqie').success).toBe(true);
+    expect(exportFormatSchema.safeParse('qidian').success).toBe(true);
+    expect(exportFormatSchema.safeParse('epub').success).toBe(false);
   });
 });
 

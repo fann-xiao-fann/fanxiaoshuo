@@ -174,10 +174,41 @@ import {
   getWorkflowTemplateDefinition,
   scanAiCliches,
   updateWorkflowStepBlueprintSchema,
+  workflowAuditDimensionsSchema,
+  workflowAuditReportSchema,
   workflowDeslopReportSchema,
   workflowTemplateDefinitionSchema,
   workflowTemplateSchema,
   workflowTemplatesResponseSchema,
+} from '../index.js';
+import {
+  MODEL_KINDS,
+  MODEL_KIND_LABELS,
+  STORY_LEDGER_ENTRY_TYPES,
+  STORY_LEDGER_ENTRY_TYPE_LABELS,
+  STORY_LEDGER_SOURCES,
+  STORY_LEDGER_STATUSES,
+  STORY_LEDGER_STATUS_LABELS,
+  WORKFLOW_AUDIT_DIMENSION_LABELS,
+  bookMemoryStatusResponseSchema,
+  createStoryLedgerEntrySchema,
+  isActiveStoryLedgerStatus,
+  modelKindSchema,
+  reconcileChapterLedgerResponseSchema,
+  reconcileChapterLedgerSchema,
+  reindexBookMemoryResponseSchema,
+  reindexBookMemorySchema,
+  semanticMemoryHitKindSchema,
+  semanticMemorySearchHitSchema,
+  semanticMemorySearchResponseSchema,
+  semanticMemorySearchSchema,
+  storyLedgerEntryDtoSchema,
+  storyLedgerEntryTypeSchema,
+  storyLedgerListQuerySchema,
+  storyLedgerListResponseSchema,
+  storyLedgerSourceSchema,
+  storyLedgerStatusSchema,
+  updateStoryLedgerEntrySchema,
 } from '../index.js';
 
 describe('barrel 导出（前后端 / Worker 统一入口）', () => {
@@ -200,7 +231,7 @@ describe('Change 2 书库 / 编辑器契约 barrel 导出', () => {
     expect(BOOK_STATUSES).toHaveLength(4);
     expect(CHAPTER_STATUSES).toHaveLength(4);
     expect(REVISION_SOURCES).toHaveLength(4);
-    expect(EXPORT_FORMATS).toHaveLength(2);
+    expect(EXPORT_FORMATS).toHaveLength(4);
     expect(BOOK_STATUS_LABELS.ongoing).toBe('连载中');
     expect(CHAPTER_STATUS_LABELS.final).toBe('定稿');
     expect(REVISION_SOURCE_LABELS.restore).toBe('回滚备份');
@@ -320,7 +351,7 @@ describe('Change 4 批量流水线契约 barrel 导出', () => {
     expect(WORKFLOW_RUN_STATUSES).toHaveLength(7);
     expect(WORKFLOW_TERMINAL_STATUSES).toHaveLength(3);
     expect(WORKFLOW_STEP_STATUSES).toHaveLength(5);
-    expect(WORKFLOW_STEP_STAGES).toHaveLength(11);
+    expect(WORKFLOW_STEP_STAGES).toHaveLength(13);
     expect(WORKFLOW_PAUSE_REASONS).toHaveLength(2);
     expect(WORKFLOW_EVENT_TYPES).toHaveLength(8);
 
@@ -391,8 +422,8 @@ describe('Change 5 创作工具盒契约 barrel 导出', () => {
     expect(validateToolboxInputs('book-pitch', {}).ok).toBe(false);
   });
 
-  it('全量 9 个用量场景标签可从 barrel 直接复用', () => {
-    expect(Object.keys(USAGE_SCENE_LABELS)).toHaveLength(9);
+  it('全量 12 个用量场景标签可从 barrel 直接复用', () => {
+    expect(Object.keys(USAGE_SCENE_LABELS)).toHaveLength(12);
     expect(USAGE_SCENES.toolboxRun).toBe('toolbox-run');
     expect(USAGE_SCENE_LABELS['toolbox-run']).toBe('创作工具盒');
     expect(USAGE_SCENES.bookDeconstruct).toBe('book-deconstruct');
@@ -442,10 +473,11 @@ describe('Change 6 参考书库契约 barrel 导出', () => {
 });
 
 describe('Change 7 工作流模板 / 去 AI 味契约 barrel 导出', () => {
-  it('导出 4 套模板声明式目录与查询函数', () => {
-    expect(WORKFLOW_TEMPLATES).toHaveLength(4);
-    expect(WORKFLOW_TEMPLATE_DEFINITIONS).toHaveLength(4);
+  it('导出 5 套模板声明式目录与查询函数', () => {
+    expect(WORKFLOW_TEMPLATES).toHaveLength(5);
+    expect(WORKFLOW_TEMPLATE_DEFINITIONS).toHaveLength(5);
     expect(WORKFLOW_TEMPLATE_LABELS['blueprint_hitl']).toBe('蓝图人审协同流');
+    expect(WORKFLOW_TEMPLATE_LABELS['deep_audit']).toBe('深度四阶质检流');
     expect(getWorkflowTemplateDefinition('viral_deslop').enablesDeslopByDefault).toBe(true);
     expect(workflowTemplateSchema.safeParse('deconstruct_imitate').success).toBe(true);
 
@@ -470,5 +502,77 @@ describe('Change 7 工作流模板 / 去 AI 味契约 barrel 导出', () => {
     expect(result.totalMatches).toBeGreaterThan(0);
     expect(result.aiFlavorScore).toBeLessThan(100);
     expect(scanAiCliches('').aiFlavorScore).toBe(100);
+  });
+});
+
+describe('Change 8 语义记忆 / 账本 / 深度质检契约 barrel 导出', () => {
+  it('导出新增用量场景、错误码与模型能力分类', () => {
+    expect(USAGE_SCENES.memoryEmbed).toBe('memory-embed');
+    expect(USAGE_SCENES.chapterEdit).toBe('chapter-edit');
+    expect(USAGE_SCENES.memoryReconcile).toBe('memory-reconcile');
+    expect(USAGE_SCENE_LABELS['memory-embed']).toBe('语义向量化');
+    expect(USAGE_SCENE_LABELS['chapter-edit']).toBe('深度编辑精修');
+    expect(USAGE_SCENE_LABELS['memory-reconcile']).toBe('长文记忆校准');
+
+    expect(API_ERROR_HTTP_STATUS.EMBEDDING_MODEL_NOT_CONFIGURED).toBe(409);
+    expect(API_ERROR_HTTP_STATUS.STORY_LEDGER_ENTRY_NOT_FOUND).toBe(404);
+
+    expect(MODEL_KINDS).toEqual(['chat', 'embedding']);
+    expect(MODEL_KIND_LABELS.embedding).toBe('语义向量模型');
+    expect(modelKindSchema.safeParse('embedding').success).toBe(true);
+  });
+
+  it('导出账本枚举 / 标签 / 辅助函数与 CRUD Schema', () => {
+    expect(STORY_LEDGER_ENTRY_TYPES).toHaveLength(3);
+    expect(STORY_LEDGER_STATUSES).toHaveLength(5);
+    expect(STORY_LEDGER_SOURCES).toHaveLength(2);
+    expect(STORY_LEDGER_ENTRY_TYPE_LABELS.foreshadowing).toBe('伏笔线索');
+    expect(STORY_LEDGER_STATUS_LABELS.progressed).toBe('推进中');
+    expect(isActiveStoryLedgerStatus('progressed')).toBe(true);
+    expect(isActiveStoryLedgerStatus('resolved')).toBe(false);
+
+    expect(storyLedgerEntryTypeSchema.safeParse('character_state').success).toBe(true);
+    expect(storyLedgerStatusSchema.safeParse('abandoned').success).toBe(true);
+    expect(storyLedgerSourceSchema.safeParse('ai').success).toBe(true);
+
+    expect(storyLedgerEntryDtoSchema).toBeDefined();
+    expect(storyLedgerListQuerySchema).toBeDefined();
+    expect(storyLedgerListResponseSchema).toBeDefined();
+    expect(createStoryLedgerEntrySchema).toBeDefined();
+    expect(updateStoryLedgerEntrySchema).toBeDefined();
+    expect(reconcileChapterLedgerSchema).toBeDefined();
+    expect(reconcileChapterLedgerResponseSchema).toBeDefined();
+  });
+
+  it('导出语义记忆索引与混合检索 Schema', () => {
+    expect(bookMemoryStatusResponseSchema).toBeDefined();
+    expect(reindexBookMemorySchema).toBeDefined();
+    expect(reindexBookMemoryResponseSchema).toBeDefined();
+    expect(semanticMemorySearchSchema).toBeDefined();
+    expect(semanticMemoryHitKindSchema.safeParse('ledger').success).toBe(true);
+    expect(semanticMemorySearchHitSchema).toBeDefined();
+    expect(semanticMemorySearchResponseSchema).toBeDefined();
+  });
+
+  it('导出五维审校 Schema 与中文维度标签', () => {
+    expect(workflowAuditDimensionsSchema).toBeDefined();
+    expect(workflowAuditReportSchema).toBeDefined();
+    expect(WORKFLOW_AUDIT_DIMENSION_LABELS.proseQuality).toBe('文笔质感');
+    expect(Object.keys(WORKFLOW_AUDIT_DIMENSION_LABELS)).toHaveLength(5);
+  });
+
+  it('chapterSummaryDtoSchema 为旧 payload 补齐向量元数据默认值', () => {
+    const parsed = chapterSummaryDtoSchema.parse({
+      chapterId: '11111111-1111-4111-8111-111111111111',
+      bookId: '22222222-2222-4222-8222-222222222222',
+      outline: '',
+      summary: '主角在大比中胜出。',
+      keyEvents: [],
+      charactersPresent: [],
+      source: 'manual',
+      updatedAt: null,
+    });
+    expect(parsed.hasEmbedding).toBe(false);
+    expect(parsed.embeddingModelRef).toBeNull();
   });
 });
