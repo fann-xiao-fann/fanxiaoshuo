@@ -2,6 +2,7 @@
 import {
   MAX_WORKFLOW_MAX_COST_USD,
   MIN_WORKFLOW_MAX_COST_USD,
+  WORKFLOW_AUDIT_DIMENSION_LABELS,
   WORKFLOW_MODE_LABELS,
   WORKFLOW_PAUSE_REASON_LABELS,
   WORKFLOW_RUN_STATUS_LABELS,
@@ -9,6 +10,8 @@ import {
   WORKFLOW_STEP_STATUS_LABELS,
   WORKFLOW_TEMPLATE_LABELS,
   isWorkflowTerminalStatus,
+  type WorkflowAuditDimensions,
+  type WorkflowAuditReport,
   type WorkflowDeslopReport,
   type WorkflowRunDetailDto,
   type WorkflowRunStatus,
@@ -103,12 +106,16 @@ const STEP_STAGE_TAG_TYPE: Record<
   planning: 'info',
   blueprint_ready: 'warning',
   writing: 'info',
+  /** Change 8：深度四阶质检流的编辑逐句精修 */
+  editing: 'info',
   segmenting: 'info',
   refining: 'info',
   reviewing: 'warning',
   reworking: 'warning',
   deslopping: 'success',
   summarizing: 'info',
+  /** Change 8：记忆管家校准人物状态与伏笔账本 */
+  reconciling: 'success',
   done: 'success',
 };
 
@@ -320,6 +327,41 @@ function hasCriticDetail(step: WorkflowStepDto): boolean {
   return (
     step.criticSummary !== null || step.criticIssues.length > 0 || step.criticScore !== null
   );
+}
+
+/** 五维质检评分卡的固定展示顺序（与 `WORKFLOW_AUDIT_DIMENSION_LABELS` 一致）。 */
+const AUDIT_DIMENSION_ORDER: readonly (keyof WorkflowAuditDimensions)[] = [
+  'consistency',
+  'pacing',
+  'characterVoice',
+  'hookStrength',
+  'proseQuality',
+];
+
+interface AuditDimensionRow {
+  key: keyof WorkflowAuditDimensions;
+  label: string;
+  score: number;
+}
+
+/** 把五维报告展开为评分卡行（保持固定顺序，避免对象键序漂移）。 */
+function auditDimensionRows(report: WorkflowAuditReport | null): AuditDimensionRow[] {
+  if (report === null) {
+    return [];
+  }
+  return AUDIT_DIMENSION_ORDER.map((key) => ({
+    key,
+    label: WORKFLOW_AUDIT_DIMENSION_LABELS[key],
+    score: report.dimensions[key],
+  }));
+}
+
+/** 单维分数对应的进度条状态：>=75 及格、>=60 警示、其余错误。 */
+function auditScoreStatus(score: number): 'success' | 'warning' | 'error' {
+  if (score >= 75) {
+    return 'success';
+  }
+  return score >= 60 ? 'warning' : 'error';
 }
 </script>
 
@@ -697,6 +739,54 @@ function hasCriticDetail(step: WorkflowStepDto): boolean {
                 章尾钩子：
                 <span>{{ step.blueprint.endingHook.length > 0 ? step.blueprint.endingHook : '—' }}</span>
               </div>
+            </div>
+
+            <div v-if="step.auditReport !== null" class="fx-wf-audit">
+              <div class="fx-wf-audit__head">
+                <span class="fx-wf-audit__label">
+                  <n-icon size="12"><shield-checkmark-outline /></n-icon>
+                  五维质检评分
+                </span>
+                <span class="fx-wf-audit__total fx-mono">{{ step.auditReport.overallScore }}</span>
+                <n-tag
+                  size="tiny"
+                  round
+                  :bordered="false"
+                  :type="step.auditReport.passed ? 'success' : 'warning'"
+                >
+                  {{ step.auditReport.passed ? '及格' : '未及格·已定向返工' }}
+                </n-tag>
+                <n-tag size="tiny" round :bordered="false" type="info">
+                  记忆账本更新 {{ formatInteger(step.auditReport.ledgerUpdatesCount) }} 条
+                </n-tag>
+              </div>
+
+              <div class="fx-wf-audit__dims">
+                <div
+                  v-for="dim in auditDimensionRows(step.auditReport)"
+                  :key="dim.key"
+                  class="fx-wf-audit__dim"
+                >
+                  <span class="fx-wf-audit__dim-label">{{ dim.label }}</span>
+                  <n-progress
+                    type="line"
+                    :percentage="dim.score"
+                    :height="5"
+                    :show-indicator="false"
+                    :status="auditScoreStatus(dim.score)"
+                  />
+                  <span class="fx-wf-audit__dim-score fx-mono">{{ dim.score }}</span>
+                </div>
+              </div>
+
+              <div v-if="step.auditReport.summary.length > 0" class="fx-wf-audit__summary">
+                {{ step.auditReport.summary }}
+              </div>
+              <ul v-if="step.auditReport.issues.length > 0" class="fx-wf-audit__issues">
+                <li v-for="(issue, issueIndex) in step.auditReport.issues" :key="issueIndex">
+                  {{ issue }}
+                </li>
+              </ul>
             </div>
 
             <div v-if="step.deslopReport !== null" class="fx-wf-deslop">

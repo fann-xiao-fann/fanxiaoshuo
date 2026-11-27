@@ -10,24 +10,27 @@ import type { WorkspaceEditorBridge } from './editor-bridge';
 import AiWriterPanel from './AiWriterPanel.vue';
 import BookBiblePanel from './BookBiblePanel.vue';
 import ChapterMemoryPanel from './ChapterMemoryPanel.vue';
+import StoryLedgerPanel from './StoryLedgerPanel.vue';
 
 /**
  * 写作工作区右侧「创作助手」侧栏。
  *
- * 三个标签页共用同一本书 / 同一个章节的 Store 状态：
+ * 四个标签页共用同一本书 / 同一个章节的 Store 状态：
  * AI 写作负责流式生成与安全应用，设定集管理总大纲与设定卡，
- * 本章记忆维护细纲、摘要与 AI 提炼结果。
+ * 本章记忆维护细纲、摘要与 AI 提炼结果，账本记忆负责人物状态、伏笔与
+ * pgvector 语义索引的可视化维护。
  */
 const props = defineProps<{
   editorBridge?: WorkspaceEditorBridge | null;
 }>();
 
-type AssistantTabKey = 'ai' | 'bible' | 'memory';
+type AssistantTabKey = 'ai' | 'bible' | 'memory' | 'ledger';
 
 const TABS: Array<{ key: AssistantTabKey; label: string; hint: string }> = [
   { key: 'ai', label: 'AI 写作', hint: '续写 / 扩写 / 改写 / 润色' },
   { key: 'bible', label: '设定集', hint: '总大纲与设定卡' },
   { key: 'memory', label: '本章记忆', hint: '细纲、摘要与 AI 提炼' },
+  { key: 'ledger', label: '账本记忆', hint: '人物状态、伏笔与 pgvector 语义索引' },
 ];
 
 const activeTab = ref<AssistantTabKey>('ai');
@@ -100,6 +103,7 @@ function selectTab(tab: AssistantTabKey): void {
       <ai-writer-panel v-show="activeTab === 'ai'" :editor-bridge="props.editorBridge ?? null" />
       <book-bible-panel v-show="activeTab === 'bible'" />
       <chapter-memory-panel v-show="activeTab === 'memory'" />
+      <story-ledger-panel v-show="activeTab === 'ledger'" />
     </div>
   </aside>
 </template>

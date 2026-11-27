@@ -2,6 +2,7 @@
 import {
   CHAPTER_STATUSES,
   CHAPTER_STATUS_LABELS,
+  EXPORT_FORMATS,
   EXPORT_FORMAT_META,
   type ChapterStatus,
   type ChapterTreeItem,
@@ -86,7 +87,7 @@ const volumes = computed<VolumeTreeNode[]>(() => workspace.volumes);
 const ungrouped = computed<ChapterTreeItem[]>(() => workspace.ungroupedChapters);
 const currentChapterId = computed(() => workspace.currentChapterId);
 
-const exportOptions = (Object.keys(EXPORT_FORMAT_META) as ExportFormat[]).map((format) => ({
+const exportOptions = EXPORT_FORMATS.map((format) => ({
   label: `导出 ${EXPORT_FORMAT_META[format].label}（.${EXPORT_FORMAT_META[format].extension}）`,
   key: format,
 }));
@@ -334,12 +335,16 @@ async function handleMoveSelect(volumeId: string | null): Promise<void> {
 
 async function handleExport(key: string): Promise<void> {
   const bookId = workspace.bookId;
-  if (bookId === null || (key !== 'txt' && key !== 'md')) {
+  const isExportFormat = (EXPORT_FORMATS as readonly string[]).includes(key);
+  if (bookId === null || !isExportFormat) {
     return;
   }
+  const format = key as ExportFormat;
   try {
-    await downloadBookExport(bookId, key);
-    message.success(`《${book.value?.title ?? '本书'}》已开始下载`);
+    await downloadBookExport(bookId, format);
+    message.success(
+      `《${book.value?.title ?? '本书'}》已按「${EXPORT_FORMAT_META[format].label}」开始下载`,
+    );
   } catch (error) {
     message.error(describeError(error));
   }

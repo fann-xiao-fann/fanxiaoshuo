@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TestModelResponse } from '@fanxiaoshuo/shared';
+import type { ModelKind, TestModelResponse } from '@fanxiaoshuo/shared';
 import { NAlert, NButton, NIcon, NModal, NSpin, NTag } from 'naive-ui';
 import {
   CheckmarkCircleOutline,
@@ -12,6 +12,8 @@ import { formatInteger, formatLatency, formatUsd } from '@/utils/format';
 const props = defineProps<{
   show: boolean;
   modelLabel: string;
+  /** 模型能力类型：`embedding` 时测通返回向量维度预览而非对话文本。 */
+  modelKind?: ModelKind;
   result: TestModelResponse | null;
   loading: boolean;
   requestError: string | null;
@@ -22,6 +24,7 @@ const emit = defineEmits<{
 }>();
 
 const success = computed(() => props.result?.success === true);
+const isEmbedding = computed(() => props.modelKind === 'embedding');
 </script>
 
 <template>
@@ -37,13 +40,20 @@ const success = computed(() => props.result?.success === true);
         <n-icon size="18" color="var(--fx-accent)"><flask-outline /></n-icon>
         <span>模型连通性测试</span>
         <n-tag size="small" round :bordered="false" type="default">{{ modelLabel }}</n-tag>
+        <n-tag v-if="isEmbedding" size="small" round :bordered="false" type="success">
+          语义向量模型
+        </n-tag>
       </div>
     </template>
 
     <div v-if="loading" style="padding: 40px 0; text-align: center">
       <n-spin size="medium" />
       <p class="fx-muted" style="margin-top: 12px; font-size: 12px">
-        正在经统一网关向目标模型发起一次最小对话请求…
+        {{
+          isEmbedding
+            ? '正在经统一网关向目标模型发起一次最小向量请求（/embeddings）…'
+            : '正在经统一网关向目标模型发起一次最小对话请求…'
+        }}
       </p>
     </div>
 
@@ -97,12 +107,14 @@ const success = computed(() => props.result?.success === true);
         </div>
 
         <div v-if="result.replyPreview" class="fx-stack">
-          <span class="fx-result-metric__label">回复预览</span>
+          <span class="fx-result-metric__label">
+            {{ isEmbedding ? '向量测通结果（维度与延迟）' : '回复预览' }}
+          </span>
           <div class="fx-reply-preview">{{ result.replyPreview }}</div>
         </div>
 
         <p class="fx-form-hint" style="margin-top: 14px">
-          本次调用已写入用量日志（scene = connectivity-test）
+          本次调用已写入用量日志（scene = {{ isEmbedding ? 'memory-embed' : 'connectivity-test' }}）
           <template v-if="result.usageLogId">，日志 ID：<code class="fx-mono">{{ result.usageLogId }}</code></template>
           ，可在「用量与状态」页核对 Token 与费用。
         </p>

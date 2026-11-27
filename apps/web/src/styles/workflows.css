@@ -1064,3 +1064,126 @@
   font-size: 10.5px;
   color: var(--fx-text-tertiary);
 }
+
+/* ── 深度四阶质检：五维评分卡与阶段说明条（Change 8） ────────────────── */
+.fx-wf-audit {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  border: 1px solid var(--fx-border-color);
+  border-left: 3px solid var(--fx-success);
+  border-radius: var(--fx-radius-sm);
+  background: var(--fx-bg-subtle);
+}
+
+.fx-wf-audit__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fx-wf-audit__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 640;
+  color: var(--fx-success);
+}
+
+.fx-wf-audit__total {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--fx-text-primary);
+}
+
+.fx-wf-audit__dims {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 6px 18px;
+}
+
+.fx-wf-audit__dim {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 8px;
+}
+
+.fx-wf-audit__dim-label {
+  font-size: 11px;
+  color: var(--fx-text-secondary);
+}
+
+.fx-wf-audit__dim-score {
+  font-size: 11px;
+  text-align: right;
+  color: var(--fx-text-primary);
+}
+
+.fx-wf-audit__summary {
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--fx-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.fx-wf-audit__issues {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--fx-text-tertiary);
+}
+
+.fx-wf-stage-flow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fx-wf-stage-flow__title {
+  font-size: 12px;
+  font-weight: 660;
+  color: var(--fx-text-primary);
+}
+
+.fx-wf-stage-flow__stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--fx-text-secondary);
+}
+
+.fx-wf-stage-flow__index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--fx-success-soft);
+  color: var(--fx-success);
+  font-family: var(--fx-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.fx-wf-stage-flow__arrow {
+  color: var(--fx-text-tertiary);
+}
+
+.fx-wf-stage-flow__desc {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--fx-text-secondary);
+}

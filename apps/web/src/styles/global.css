@@ -1010,3 +1010,13 @@ code,
     animation-duration: 0.01ms !important;
   }
 }
+
+/* 面板副标题的补充说明行（Change 8：语义向量模型提示等） */
+.fx-panel__subtitle--note {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--fx-accent-soft);
+  font-size: 11px;
+  color: var(--fx-accent);
+}

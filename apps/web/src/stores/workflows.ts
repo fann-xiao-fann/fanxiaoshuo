@@ -270,7 +270,7 @@ export const useWorkflowsStore = defineStore('fx-workflows', {
     /* ------------------------------------------------------------------ */
 
     /**
-     * 拉取 `GET /workflows/templates` 的 4 套模板元数据。
+     * 拉取 `GET /workflows/templates` 的模板目录（Change 8 起共 5 套，含 `deep_audit`）。
      * 失败时回退到共享常量 `WORKFLOW_TEMPLATE_DEFINITIONS`，保证控制台始终可用。
      */
     async loadTemplates(): Promise<void> {

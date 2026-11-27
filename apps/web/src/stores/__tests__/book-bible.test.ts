@@ -130,6 +130,8 @@ function makeSummary(overrides: Partial<ChapterSummaryDto> = {}): ChapterSummary
     keyEvents: ['黑衣人现身'],
     charactersPresent: ['沈照夜'],
     source: 'manual',
+    hasEmbedding: false,
+    embeddingModelRef: null,
     updatedAt: NOW,
     ...overrides,
   };

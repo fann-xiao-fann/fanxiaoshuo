@@ -14,12 +14,14 @@ import WorkspaceTreePanel from '@/components/workspace/WorkspaceTreePanel.vue';
 import type { WorkspaceEditorBridge } from '@/components/workspace/editor-bridge';
 import { useBookBibleStore } from '@/stores/book-bible';
 import { useBookWorkspaceStore } from '@/stores/book-workspace';
+import { useMemoryStore } from '@/stores/memory';
 import { formatInteger, formatWordCount } from '@/utils/format';
 
 const route = useRoute();
 const router = useRouter();
 const workspace = useBookWorkspaceStore();
 const bookBible = useBookBibleStore();
+const memory = useMemoryStore();
 const dialog = useDialog();
 const message = useMessage();
 
@@ -106,7 +108,10 @@ async function bootstrap(): Promise<void> {
   }
   workspace.reset();
   bookBible.reset();
+  memory.reset();
   const bibleLoad = bootstrapBookBible();
+  // 账本与语义索引不阻断正文打开：并行拉取，失败时面板就地提示。
+  const memoryLoad = memory.loadAll(bookId.value);
   try {
     await workspace.loadTree(bookId.value);
   } catch (error) {
@@ -118,8 +123,8 @@ async function bootstrap(): Promise<void> {
   if (preferred !== null) {
     await selectChapter(preferred);
   }
-  // 设定记忆不阻断正文打开：并行加载完成后收敛即可。
-  await bibleLoad;
+  // 设定记忆与账本记忆不阻断正文打开：并行加载完成后收敛即可。
+  await Promise.all([bibleLoad, memoryLoad]);
 }
 
 async function createFirstChapter(title: string): Promise<void> {
@@ -214,6 +219,7 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', handleBeforeUnload);
   workspace.cancelAutoSave();
   bookBible.reset();
+  memory.reset();
 });
 
 onBeforeRouteLeave(async () => {

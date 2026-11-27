@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import {
   AGENT_ROLE_LABELS,
+  MODEL_KINDS,
+  MODEL_KIND_LABELS,
   type ModelDto,
+  type ModelKind,
   type TestModelResponse,
 } from '@fanxiaoshuo/shared';
 import {
@@ -11,6 +14,7 @@ import {
   NInput,
   NSelect,
   NSwitch,
+  NTag,
   useDialog,
   useMessage,
   type DataTableColumns,
@@ -40,6 +44,7 @@ const message = useMessage();
 const dialog = useDialog();
 
 const providerFilter = ref<string | null>(null);
+const kindFilter = ref<ModelKind | null>(null);
 const keyword = ref('');
 const showForm = ref(false);
 const editingModel = ref<ModelDto | null>(null);
@@ -52,6 +57,7 @@ const testLoading = ref(false);
 const testResult = ref<TestModelResponse | null>(null);
 const testError = ref<string | null>(null);
 const testModelLabel = ref('');
+const testModelKind = ref<ModelKind>('chat');
 
 const providerOptions = computed(() => [
   { label: '全部供应商', value: '' },
@@ -61,11 +67,25 @@ const providerOptions = computed(() => [
   })),
 ]);
 
+/** 模型能力类型筛选（对话写作 / 语义向量）。 */
+const kindOptions = [
+  { label: '全部类型', value: '' },
+  ...MODEL_KINDS.map((kind) => ({ label: MODEL_KIND_LABELS[kind], value: kind })),
+];
+
+const embeddingModelCount = computed(
+  () => registry.models.filter((model) => model.modelKind === 'embedding').length,
+);
+
 const filteredModels = computed(() => {
   const filter = providerFilter.value ?? '';
+  const kind = kindFilter.value ?? '';
   const query = keyword.value.trim().toLowerCase();
   return registry.models.filter((model) => {
     if (filter !== '' && model.providerId !== filter) {
+      return false;
+    }
+    if (kind !== '' && model.modelKind !== kind) {
       return false;
     }
     if (query === '') {
@@ -138,6 +158,7 @@ function isTestFailureCode(code: string): boolean {
 
 async function handleTest(model: ModelDto): Promise<void> {
   testModelLabel.value = `${model.displayName} · ${model.modelId}`;
+  testModelKind.value = model.modelKind;
   testResult.value = null;
   testError.value = null;
   testLoading.value = true;
@@ -221,6 +242,22 @@ const columns: DataTableColumns<ModelDto> = [
           `${row.modelId}${boundRoleLabels(row) ? ` · 绑定：${boundRoleLabels(row)}` : ''}`,
         ),
       ]),
+  },
+  {
+    title: '类型',
+    key: 'modelKind',
+    width: 116,
+    render: (row) =>
+      h(
+        NTag,
+        {
+          size: 'small',
+          round: true,
+          bordered: false,
+          type: row.modelKind === 'embedding' ? 'success' : 'default',
+        },
+        { default: () => MODEL_KIND_LABELS[row.modelKind] },
+      ),
   },
   {
     title: '供应商',
@@ -330,8 +367,9 @@ const columns: DataTableColumns<ModelDto> = [
       <div>
         <div class="fx-panel__title">模型目录</div>
         <div class="fx-panel__subtitle">
-          注册上游模型标识、上下文窗口与 USD / 1M tokens 单价。单价用于服务端结算与费用估算，
-          「测通」会经统一网关真实调用一次并写入用量日志。
+          注册上游模型标识、能力类型、上下文窗口与 USD / 1M tokens 单价。单价用于服务端结算与费用估算，
+          「测通」会经统一网关真实调用一次并写入用量日志；标记为语义向量的模型只用于全书
+          pgvector 索引与语义召回。
         </div>
       </div>
       <div class="fx-panel__actions">
@@ -356,8 +394,16 @@ const columns: DataTableColumns<ModelDto> = [
           v-model:value="providerFilter"
           :options="providerOptions"
           size="small"
-          style="width: 200px"
+          style="width: 180px"
           placeholder="按供应商筛选"
+        />
+        <n-select
+          v-model:value="kindFilter"
+          :options="kindOptions"
+          size="small"
+          clearable
+          style="width: 148px"
+          placeholder="全部类型"
         />
         <n-input
           v-model:value="keyword"
@@ -367,7 +413,8 @@ const columns: DataTableColumns<ModelDto> = [
           style="width: 240px"
         />
         <span class="fx-tertiary" style="font-size:12px">
-          共 {{ filteredModels.length }} / {{ registry.models.length }} 个模型
+          共 {{ filteredModels.length }} / {{ registry.models.length }} 个模型（语义向量
+          {{ embeddingModelCount }} 个）
         </span>
       </div>
       <span v-if="registry.modelsError" class="fx-error-text">{{ registry.modelsError }}</span>
@@ -380,7 +427,7 @@ const columns: DataTableColumns<ModelDto> = [
       :row-key="(row: ModelDto) => row.id"
       :bordered="false"
       :single-line="false"
-      :scroll-x="1300"
+      :scroll-x="1440"
       size="small"
     >
       <template #empty>
@@ -404,6 +451,7 @@ const columns: DataTableColumns<ModelDto> = [
     <model-test-modal
       v-model:show="showTest"
       :model-label="testModelLabel"
+      :model-kind="testModelKind"
       :result="testResult"
       :loading="testLoading"
       :request-error="testError"

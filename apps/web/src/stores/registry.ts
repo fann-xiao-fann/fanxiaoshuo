@@ -59,6 +59,19 @@ export const useRegistryStore = defineStore('fx-registry', {
     enabledModels(state): ModelDto[] {
       return state.models.filter((model) => model.isEnabled);
     },
+    /** 对话 / 写作模型（可绑定给写书角色）。 */
+    chatModels(state): ModelDto[] {
+      return state.models.filter((model) => model.modelKind !== 'embedding');
+    },
+    /** 语义向量模型（仅用于 pgvector 索引与语义召回）。 */
+    embeddingModels(state): ModelDto[] {
+      return state.models.filter((model) => model.modelKind === 'embedding');
+    },
+    /** 默认可用向量模型：优先启用中，其次任意已注册向量模型。 */
+    defaultEmbeddingModel(state): ModelDto | null {
+      const embeddings = state.models.filter((model) => model.modelKind === 'embedding');
+      return embeddings.find((model) => model.isEnabled) ?? embeddings[0] ?? null;
+    },
     modelsOfProvider(state) {
       return (providerId: string): ModelDto[] =>
         state.models.filter((model) => model.providerId === providerId);

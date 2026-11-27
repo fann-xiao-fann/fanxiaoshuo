@@ -65,6 +65,8 @@ const savingRole = ref<AgentRole | null>(null);
 /**
  * 按供应商分组的可选模型。停用模型仍展示但不可选，
  * 便于用户理解当前绑定的模型为何不可用。
+ * 语义向量模型（`modelKind === 'embedding'`）不参与写书角色路由，直接从候选中过滤，
+ * 避免误把向量模型绑定给写手导致对话请求打向 `/embeddings`。
  */
 const modelOptions = computed<SelectGroupOption[]>(() =>
   registry.providers
@@ -72,11 +74,13 @@ const modelOptions = computed<SelectGroupOption[]>(() =>
       type: 'group' as const,
       key: provider.id,
       label: `${provider.name}${provider.isEnabled ? '' : '（供应商已停用）'}`,
-      children: registry.modelsOfProvider(provider.id).map((model) => ({
-        label: `${model.displayName} · ${model.modelId}${model.isEnabled ? '' : '（已停用）'}`,
-        value: model.id,
-        disabled: !model.isEnabled || !provider.isEnabled,
-      })),
+      children: registry.modelsOfProvider(provider.id)
+        .filter((model) => model.modelKind !== 'embedding')
+        .map((model) => ({
+          label: `${model.displayName} · ${model.modelId}${model.isEnabled ? '' : '（已停用）'}`,
+          value: model.id,
+          disabled: !model.isEnabled || !provider.isEnabled,
+        })),
     }))
     .filter((group) => group.children.length > 0),
 );
@@ -128,6 +132,9 @@ function roleBinding(role: AgentRole) {
         <div class="fx-panel__subtitle">
           为总编策划、设定档案员、执笔写手与审稿质检分别绑定默认模型，并覆写温度与单次输出上限。
           保存后，运行期所有调用按角色解析到对应供应商与模型，并统一落入 Token / 费用账本。
+        </div>
+        <div class="fx-panel__subtitle fx-panel__subtitle--note">
+          语义向量模型会在全书索引与语义召回中自动启用，不会出现在下列角色路由候选中。
         </div>
       </div>
       <div class="fx-panel__actions">

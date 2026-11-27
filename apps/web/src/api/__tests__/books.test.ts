@@ -185,6 +185,15 @@ describe('booksApi', () => {
   it('导出下载地址包含格式查询参数', () => {
     expect(booksApi.exportUrl(BOOK_ID, 'md')).toContain(`/books/${BOOK_ID}/export?format=md`);
   });
+
+  it('番茄 / 起点平台排版导出命中对应格式参数', () => {
+    expect(booksApi.exportUrl(BOOK_ID, 'fanqie')).toContain(
+      `/books/${BOOK_ID}/export?format=fanqie`,
+    );
+    expect(booksApi.exportUrl(BOOK_ID, 'qidian')).toContain(
+      `/books/${BOOK_ID}/export?format=qidian`,
+    );
+  });
 });
 
 describe('volumesApi / chaptersApi', () => {
@@ -358,6 +367,35 @@ describe('导出下载', () => {
     await expect(booksApi.exportFile(BOOK_ID, 'md')).rejects.toMatchObject({
       code: 'BOOK_NOT_FOUND',
     });
+  });
+
+  it.each(['fanqie', 'qidian'] as const)('%s 平台排版导出可下载并保留文件名', async (format) => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('第一章正文', {
+        status: 200,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'content-disposition': `attachment; filename*=UTF-8''book${format === 'fanqie' ? '%E7%95%AA%E8%8C%84' : '%E8%B5%B7%E7%82%B9'}.txt`,
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn().mockReturnValue('blob:mock'),
+      configurable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const payload = await downloadBookExport(BOOK_ID, format);
+
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    expect(payload.blob.size).toBeGreaterThan(0);
+    expect(payload.filename.endsWith('.txt')).toBe(true);
+    expect(payload.filename).toContain(format === 'fanqie' ? '番茄' : '起点');
+    expect(lastCall(fetchMock)[0]).toContain(`/books/${BOOK_ID}/export?format=${format}`);
   });
 
   it('非浏览器环境静默跳过下载动作', () => {
