@@ -21,6 +21,8 @@ import {
   type BatchChapterWorkflowResult,
   type BatchChapterStopDecision,
   type FanXiaoshuoRuntime,
+  type ParsedLedgerUpdate,
+  type ResolvedModelConfig,
   type WorkflowRoleModelInput,
 } from '@fanxiaoshuo/agents';
 import type { Job } from 'bullmq';
@@ -62,12 +64,48 @@ export interface WorkflowJobContext {
 /** 可注入的运行时能力（生产为 Mastra 门面，测试为轻量 Fake）。 */
 export type WorkflowJobRuntime = Pick<FanXiaoshuoRuntime, 'runBatchChapterWorkflow'>;
 
+/** 语义向量调用的预算上下文（与共享网关 `BudgetContext` 同义，只暴露必要字段）。 */
+export interface WorkflowEmbeddingBudgetContext {
+  readonly runId: string;
+  readonly maxCostUsd?: number;
+  readonly spentCostUsd?: number;
+}
+
+/** `embedText` 依赖入参（生产直连 `ModelGateway.embedText`，测试注入 Fake）。 */
+export interface WorkflowEmbedTextParams {
+  readonly config: ResolvedModelConfig;
+  readonly value: string;
+  readonly budgetContext?: WorkflowEmbeddingBudgetContext;
+}
+
+/** `embedText` 依赖返回值（只暴露 Worker 落盘所需字段）。 */
+export interface WorkflowEmbedTextResult {
+  readonly embedding: readonly number[];
+  /** `provider/modelId` 快照，落盘到 `chapter_summaries.embedding_model_ref` */
+  readonly modelRef: string;
+  readonly inputTokens: number;
+  readonly estimatedCostUsd: number;
+}
+
+/** 语义向量能力（Change 8，全部可选：未注入时 100% 走 Change 3–7 关键词召回）。 */
+export type WorkflowEmbeddingResolver = () => Promise<ResolvedModelConfig | null>;
+export type WorkflowEmbedText = (
+  params: WorkflowEmbedTextParams,
+) => Promise<WorkflowEmbedTextResult>;
+
 /** 处理器依赖（全部可注入）。 */
 export interface WorkflowJobProcessorDeps {
   readonly store: WorkflowStore;
   readonly runtime: WorkflowJobRuntime;
   readonly resolveRoleModel: (role: AgentRole) => Promise<WorkflowRoleModelInput>;
   readonly publishEvent: WorkflowEventPublisher;
+  /**
+   * 可选：解析默认启用的 Embedding 模型（生产为 `createDefaultEmbeddingModelResolver`）。
+   * 返回 `null` 或省略时静默降级为关键词召回。
+   */
+  readonly resolveEmbeddingModel?: WorkflowEmbeddingResolver;
+  /** 可选：文本向量化（生产为 `runtime.gateway.embedText`）。 */
+  readonly embedText?: WorkflowEmbedText;
   /** 毫秒时间源，默认 `Date.now`（测试注入固定时钟） */
   readonly now?: () => number;
   readonly logger?: WorkerLogger;
@@ -231,6 +269,27 @@ export function createWorkflowJobProcessor(
     /** 最新批次进度基线（每步完成后由事务返回的快照刷新） */
     let progress: WorkflowRunProgress = { ...toProgress(run), status: 'running' };
 
+    /**
+     * 默认 Embedding 模型（Change 8）：单个任务内只查一次库。
+     * 未配置 / 解析异常一律降级为 `null`，后续语义召回与摘要向量刷新自动跳过。
+     */
+    let embeddingConfigPromise: Promise<ResolvedModelConfig | null> | null = null;
+    const loadEmbeddingConfig = async (): Promise<ResolvedModelConfig | null> => {
+      if (!deps.resolveEmbeddingModel) {
+        return null;
+      }
+      if (embeddingConfigPromise === null) {
+        embeddingConfigPromise = deps.resolveEmbeddingModel().catch((error: unknown) => {
+          deps.logger?.warn('[worker] 默认 Embedding 模型解析失败，本批次降级为关键词召回', {
+            runId,
+            reason: error instanceof Error ? error.name : 'unknown',
+          });
+          return null;
+        });
+      }
+      return embeddingConfigPromise;
+    };
+
     /** `blueprint_hitl` 且尚未人工批准 → 本次仅跑 Phase A（全批蓝图）。 */
     const executionPhase: WorkflowExecutionPhase =
       run.template === 'blueprint_hitl' && !run.blueprintApproved ? 'blueprint' : 'draft';
@@ -302,6 +361,21 @@ export function createWorkflowJobProcessor(
           stepStage: 'idle',
         });
 
+        /**
+         * 语义查询向量（Change 8，可选优雅降级）：
+         * 仅在「已配置 Embedding 模型 + 本章上下文已有历史向量」时尝试计算，
+         * 任何异常（未配置 / 上游报错 / 预算熔断）都只记 warn 并降级为关键词召回，绝不让单章失败。
+         */
+        const queryEmbedding = await resolveQueryEmbedding({
+          context: chapterContext,
+          runId,
+          stepIndex: step.stepIndex,
+          control,
+          loadEmbeddingConfig,
+          embedText: deps.embedText,
+          logger: deps.logger,
+        });
+
         const hooks: BatchChapterWorkflowHooks = {
           onStageChange: async (stage, meta) => {
             await deps.store.updateStepStage(step.id, stage, meta);
@@ -321,7 +395,15 @@ export function createWorkflowJobProcessor(
         };
 
         const result = await deps.runtime.runBatchChapterWorkflow(
-          buildWorkflowInput(run, step, chapterContext, models, control, executionPhase),
+          buildWorkflowInput(
+            run,
+            step,
+            chapterContext,
+            models,
+            control,
+            executionPhase,
+            queryEmbedding,
+          ),
           hooks,
         );
 
@@ -393,6 +475,21 @@ export function createWorkflowJobProcessor(
           mode: run.mode,
         });
 
+        await persistChapterMemory({
+          runId,
+          bookId: run.bookId,
+          chapterId: step.chapterId,
+          chapterTitle: chapterContext.chapter.title || step.chapterTitleSnapshot,
+          stepIndex: step.stepIndex,
+          ledgerUpdates: result.ledgerUpdates,
+          summaryText: result.extractedSummary?.summary ?? '',
+          control,
+          store: deps.store,
+          loadEmbeddingConfig,
+          embedText: deps.embedText,
+          logger: deps.logger,
+        });
+
         const totals = await deps.store.markStepCompleted(runId, step.id, {
           reworkCount: result.reworkCount,
           criticScore: result.criticReview?.score ?? null,
@@ -407,6 +504,8 @@ export function createWorkflowJobProcessor(
           // 保留作者已批准（可能在线修改）的蓝图：不因后续阶段丢失人工编辑成果。
           blueprint: result.plannedBlueprint ?? step.blueprint ?? null,
           deslopReport: result.deslopReport ?? null,
+          // Change 8：五维深度审校报告落盘 `workflow_steps.audit_report_json`。
+          auditReport: result.auditReport ?? null,
         });
         processedSteps += 1;
         progress = { ...totals, status: 'running' };
@@ -536,6 +635,18 @@ function roleNeeds(run: WorkflowRunSnapshot, phase: WorkflowExecutionPhase): Wor
   }
 
   const plans = run.mode === 'outline_only' || run.mode === 'full_pipeline';
+
+  // `deep_audit`（Change 8）：`reconciling` 阶段必然调用 `lorekeeper` 校准账本，
+  // 即使 `enableSummary` 关闭也必须提前解析该角色（与 `batch-chapter-workflow.ts` 一致）。
+  if (run.template === 'deep_audit') {
+    return {
+      showrunner: plans,
+      writer: writes,
+      critic: writes && run.config.enableCritic,
+      lorekeeper: writes,
+    };
+  }
+
   return {
     showrunner: plans,
     writer: writes,
@@ -580,6 +691,7 @@ function buildWorkflowInput(
   models: BatchChapterWorkflowModels,
   control: { readonly maxCostUsd: number | null; readonly spentCostUsd: number },
   phase: WorkflowExecutionPhase,
+  queryEmbedding: readonly number[] | null,
 ): BatchChapterWorkflowInput {
   const workflowPhase: BatchChapterWorkflowPhase =
     phase === 'blueprint'
@@ -598,6 +710,10 @@ function buildWorkflowInput(
     prevChapter: context.prevChapter,
     // 作品绑定 / 批次显式指定的拆书蓝图（未绑定为 null）：拆细纲与成文共用同一节奏 / 文风约束。
     referenceBlueprint: context.referenceBlueprint ?? null,
+    // Change 8：人物状态与伏笔账本活跃条目（无条目为空数组，行为与既有模板完全一致）。
+    storyLedger: context.storyLedger ?? [],
+    // Change 8：语义查询向量（未配置 Embedding 模型 / 计算失败为 null，自动降级关键词召回）。
+    queryEmbedding,
     chapter: {
       id: context.chapter.id,
       title: context.chapter.title || step.chapterTitleSnapshot,
@@ -611,6 +727,190 @@ function buildWorkflowInput(
     approvedBlueprint: phase === 'draft' ? (step.blueprint ?? null) : null,
     budget: { maxCostUsd: control.maxCostUsd, spentCostUsd: control.spentCostUsd },
   };
+}
+
+/** 语义查询文本最大字符数（章节标题 + 细纲 + 正文尾，防御性截断）。 */
+const SEMANTIC_QUERY_MAX_CHARS = 1_500;
+
+/** 正文尾部参与查询向量的字符数（开篇铺垫对「本章该召回什么」贡献极小）。 */
+const SEMANTIC_QUERY_TAIL_CHARS = 800;
+
+/** 当前章上下文是否已有可参与语义召回的历史向量（设定卡或前序摘要）。 */
+function hasVectorizedMemory(context: ChapterContextData): boolean {
+  return (
+    context.cards.some((card) => (card.embedding?.length ?? 0) > 0) ||
+    context.recentSummaries.some((summary) => (summary.embedding?.length ?? 0) > 0)
+  );
+}
+
+/** 拼接语义查询文本：章节标题 + 细纲 + 正文尾（无正文时回退紧邻上一章正文尾）。 */
+function buildSemanticQueryText(context: ChapterContextData): string {
+  const parts: string[] = [];
+
+  const title = context.chapter.title.trim();
+  if (title.length > 0) {
+    parts.push(title);
+  }
+
+  const outline = context.chapter.outline?.trim() ?? '';
+  if (outline.length > 0) {
+    parts.push(outline);
+  }
+
+  const body =
+    context.chapter.contentText.trim() || (context.prevChapter?.contentText.trim() ?? '');
+  if (body.length > 0) {
+    parts.push(
+      body.length > SEMANTIC_QUERY_TAIL_CHARS
+        ? body.slice(-SEMANTIC_QUERY_TAIL_CHARS)
+        : body,
+    );
+  }
+
+  return parts.join('\n').slice(0, SEMANTIC_QUERY_MAX_CHARS);
+}
+
+/** 构造向量调用的预算上下文（`maxCostUsd` 为 null 时不传上限）。 */
+function toEmbeddingBudgetContext(
+  runId: string,
+  control: { readonly maxCostUsd: number | null; readonly spentCostUsd: number },
+): WorkflowEmbeddingBudgetContext {
+  return {
+    runId,
+    ...(control.maxCostUsd === null ? {} : { maxCostUsd: control.maxCostUsd }),
+    spentCostUsd: control.spentCostUsd,
+  };
+}
+
+/** `resolveQueryEmbedding` 需要的最小上下文。 */
+interface QueryEmbeddingRequest {
+  readonly context: ChapterContextData;
+  readonly runId: string;
+  readonly stepIndex: number;
+  readonly control: { readonly maxCostUsd: number | null; readonly spentCostUsd: number };
+  readonly loadEmbeddingConfig: () => Promise<ResolvedModelConfig | null>;
+  readonly embedText: WorkflowEmbedText | undefined;
+  readonly logger?: WorkerLogger;
+}
+
+/**
+ * 尽力计算本章语义查询向量（Change 8）。
+ *
+ * 三层短路（未注入 `embedText` / 历史无向量 / 查询文本为空）与全部异常
+ * （模型解析失败、上游报错、预算熔断、空向量）一律降级为 `null`：
+ * 除查询文本为空外均只记 warn，**绝不让单章失败**。
+ */
+async function resolveQueryEmbedding(
+  request: QueryEmbeddingRequest,
+): Promise<readonly number[] | null> {
+  const { context, embedText, logger } = request;
+  if (embedText === undefined || !hasVectorizedMemory(context)) {
+    return null;
+  }
+
+  const value = buildSemanticQueryText(context);
+  if (value.length === 0) {
+    return null;
+  }
+
+  try {
+    const config = await request.loadEmbeddingConfig();
+    if (config === null) {
+      return null;
+    }
+    const embedded = await embedText({
+      config,
+      value,
+      budgetContext: toEmbeddingBudgetContext(request.runId, request.control),
+    });
+    return embedded.embedding.length > 0 ? embedded.embedding : null;
+  } catch (error) {
+    logger?.warn('[worker] 语义查询向量计算失败，本章降级为关键词召回', {
+      runId: request.runId,
+      stepIndex: request.stepIndex,
+      reason: error instanceof Error ? error.name : 'unknown',
+    });
+    return null;
+  }
+}
+
+/** `persistChapterMemory` 需要的最小上下文。 */
+interface ChapterMemoryRequest {
+  readonly runId: string;
+  readonly bookId: string;
+  readonly chapterId: string;
+  readonly chapterTitle: string;
+  readonly stepIndex: number;
+  readonly ledgerUpdates: readonly ParsedLedgerUpdate[];
+  readonly summaryText: string;
+  readonly control: { readonly maxCostUsd: number | null; readonly spentCostUsd: number };
+  readonly store: WorkflowStore;
+  readonly loadEmbeddingConfig: () => Promise<ResolvedModelConfig | null>;
+  readonly embedText: WorkflowEmbedText | undefined;
+  readonly logger?: WorkerLogger;
+}
+
+/**
+ * 单章完成后的记忆层落盘（Change 8）：
+ * 1. 原子 upsert 记忆管家产出的账本增量（幂等键 `book_id + entry_type + entity_name`）；
+ * 2. 尽力刷新本章摘要向量（`chapter_summaries.embedding` / `embedding_model_ref`）。
+ *
+ * 正文已安全落盘之后才执行，因此任何一步失败都只 warn 降级，绝不把已写好的章节标记为失败。
+ */
+async function persistChapterMemory(request: ChapterMemoryRequest): Promise<void> {
+  const { logger, store } = request;
+
+  if (request.ledgerUpdates.length > 0) {
+    const upsertLedger = store.upsertStoryLedgerEntries;
+    if (upsertLedger !== undefined) {
+      try {
+        await upsertLedger.call(
+          store,
+          request.bookId,
+          request.chapterId,
+          request.chapterTitle,
+          request.ledgerUpdates,
+        );
+      } catch (error) {
+        // 章节正文已落盘：账本 upsert 只做增量增强，失败仅告警，不推翻已完成章节。
+        logger?.warn('[worker] 账本增量落盘失败，本章正文已保留', {
+          runId: request.runId,
+          stepIndex: request.stepIndex,
+          count: request.ledgerUpdates.length,
+          reason: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+    }
+  }
+
+  const summaryText = request.summaryText.trim();
+  const embedText = request.embedText;
+  const updateEmbedding = store.updateChapterSummaryEmbedding;
+  if (summaryText.length === 0 || embedText === undefined || updateEmbedding === undefined) {
+    return;
+  }
+
+  try {
+    const config = await request.loadEmbeddingConfig();
+    if (config === null) {
+      return;
+    }
+    const embedded = await embedText({
+      config,
+      value: summaryText,
+      budgetContext: toEmbeddingBudgetContext(request.runId, request.control),
+    });
+    if (embedded.embedding.length === 0) {
+      return;
+    }
+    await updateEmbedding.call(store, request.chapterId, embedded.embedding, embedded.modelRef);
+  } catch (error) {
+    logger?.warn('[worker] 章节摘要向量刷新失败，已跳过（不影响章节完成）', {
+      runId: request.runId,
+      stepIndex: request.stepIndex,
+      reason: error instanceof Error ? error.name : 'unknown',
+    });
+  }
 }
 
 /** 把工作流已产生的部分用量投影为步骤回滚参数（防止费用漏算）。 */

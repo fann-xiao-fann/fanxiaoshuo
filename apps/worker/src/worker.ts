@@ -1,5 +1,6 @@
 import {
   QUEUE_NAMES,
+  USAGE_SCENES,
   type SmokeJobResult,
 } from '@fanxiaoshuo/shared';
 import { createFanXiaoshuoRuntime } from '@fanxiaoshuo/agents';
@@ -8,7 +9,11 @@ import { Redis } from 'ioredis';
 import type { Pool } from 'pg';
 import { createPgPool } from './db/pool.js';
 import { createPgUsageLogger } from './db/usage-log-writer.js';
-import { createModelConfigResolver, createRoleModelResolver } from './db/model-repository.js';
+import {
+  createDefaultEmbeddingModelResolver,
+  createModelConfigResolver,
+  createRoleModelResolver,
+} from './db/model-repository.js';
 import { createPgWorkflowStore } from './db/workflow-repository.js';
 import { createJobEventPublisher } from './events/job-events.js';
 import { createWorkflowEventPublisher } from './events/workflow-events.js';
@@ -58,6 +63,8 @@ export async function startWorker(options: StartWorkerOptions): Promise<WorkerHa
   const usageLogger = createPgUsageLogger(pool);
   const resolveModelConfig = createModelConfigResolver(pool, encryptionKey);
   const resolveRoleModel = createRoleModelResolver(pool, encryptionKey);
+  /** Change 8：默认启用的 Embedding 模型解析（未配置时返回 null，自动降级关键词召回）。 */
+  const resolveEmbeddingModel = createDefaultEmbeddingModelResolver(pool, encryptionKey);
   const workflowStore = createPgWorkflowStore(pool);
 
   // Mastra 运行时复用同一个实例（复用网关与引擎状态），计量钩子直接落盘用量日志。
@@ -134,6 +141,15 @@ export async function startWorker(options: StartWorkerOptions): Promise<WorkerHa
     store: workflowStore,
     runtime,
     resolveRoleModel,
+    resolveEmbeddingModel,
+    // 统一网关入口：语义向量化同样落下 `memory-embed` 用量、预算熔断与密钥脱敏。
+    embedText: (params) =>
+      runtime.gateway.embedText({
+        config: params.config,
+        value: params.value,
+        scene: USAGE_SCENES.memoryEmbed,
+        ...(params.budgetContext === undefined ? {} : { budgetContext: params.budgetContext }),
+      }),
     publishEvent: publishWorkflowEvent,
     logger,
   });
