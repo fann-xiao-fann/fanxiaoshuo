@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MODEL_KINDS,
+  MODEL_KIND_LABELS,
   createModelSchema,
   modelDtoSchema,
+  modelKindSchema,
   modelListResponseSchema,
   modelSummarySchema,
   testModelResponseSchema,
@@ -194,5 +197,85 @@ describe('testModelResponseSchema', () => {
     const missing: Record<string, unknown> = { ...success };
     delete missing['latencyMs'];
     expect(testModelResponseSchema.safeParse(missing).success).toBe(false);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                    Change 8 语义向量模型（modelKind）契约                    */
+/* -------------------------------------------------------------------------- */
+
+describe('Change 8 modelKind 模型能力分类', () => {
+  const dto = {
+    id: MODEL_UUID,
+    providerId: UUID,
+    modelId: 'bge-m3',
+    displayName: 'BGE M3',
+    contextWindow: null,
+    inputPricePer1M: 0,
+    outputPricePer1M: 0,
+    isEnabled: true,
+    createdAt: TS,
+    updatedAt: TS,
+  };
+
+  it('MODEL_KINDS 仅含 chat / embedding 且中文标签键对齐', () => {
+    expect(MODEL_KINDS).toEqual(['chat', 'embedding']);
+    expect(Object.keys(MODEL_KIND_LABELS)).toEqual([...MODEL_KINDS]);
+    expect(MODEL_KIND_LABELS.chat).toBe('对话写作模型');
+    expect(MODEL_KIND_LABELS.embedding).toBe('语义向量模型');
+    for (const kind of MODEL_KINDS) {
+      expect(modelKindSchema.safeParse(kind).success).toBe(true);
+    }
+    expect(modelKindSchema.safeParse('rerank').success).toBe(false);
+  });
+
+  it('旧 payload 缺省 modelKind 时自动补 chat（100% 向后兼容）', () => {
+    expect(modelDtoSchema.parse(dto).modelKind).toBe('chat');
+    expect(
+      modelSummarySchema.parse({
+        id: MODEL_UUID,
+        modelId: 'bge-m3',
+        displayName: 'BGE M3',
+        contextWindow: null,
+        inputPricePer1M: 0,
+        outputPricePer1M: 0,
+        isEnabled: true,
+      }).modelKind,
+    ).toBe('chat');
+    expect(
+      createModelSchema.parse({
+        providerId: UUID,
+        modelId: 'deepseek-chat',
+        displayName: 'DeepSeek Chat',
+      }).modelKind,
+    ).toBe('chat');
+  });
+
+  it('可显式声明 embedding 模型并支持局部更新', () => {
+    expect(modelDtoSchema.parse({ ...dto, modelKind: 'embedding' }).modelKind).toBe('embedding');
+    expect(
+      createModelSchema.parse({
+        providerId: UUID,
+        modelId: 'bge-m3',
+        displayName: 'BGE M3',
+        modelKind: 'embedding',
+      }).modelKind,
+    ).toBe('embedding');
+    expect(updateModelSchema.parse({ modelKind: 'embedding' }).modelKind).toBe('embedding');
+    expect(updateModelSchema.parse({ isEnabled: false }).modelKind).toBeUndefined();
+  });
+
+  it('拒绝非法 modelKind 与未知字段', () => {
+    expect(modelDtoSchema.safeParse({ ...dto, modelKind: 'vision' }).success).toBe(false);
+    expect(
+      createModelSchema.safeParse({
+        providerId: UUID,
+        modelId: 'bge-m3',
+        displayName: 'BGE M3',
+        modelKind: 'rerank',
+      }).success,
+    ).toBe(false);
+    expect(updateModelSchema.safeParse({ modelKind: 'llm' }).success).toBe(false);
+    expect(updateModelSchema.safeParse({ kind: 'embedding' }).success).toBe(false);
   });
 });

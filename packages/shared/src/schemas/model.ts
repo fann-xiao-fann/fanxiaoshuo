@@ -10,6 +10,23 @@ import {
   uuidSchema,
 } from './primitives.js';
 
+/**
+ * 模型能力分类：
+ * - `chat`：对话 / 写作模型（既有 Change 1–7 全部模型，向后兼容默认值）；
+ * - `embedding`：语义向量模型（Change 8 语义记忆检索层使用）。
+ */
+export const MODEL_KINDS = ['chat', 'embedding'] as const;
+
+export const modelKindSchema = z.enum(MODEL_KINDS);
+
+export type ModelKind = z.infer<typeof modelKindSchema>;
+
+/** 模型能力分类中文展示名（模型目录标签与表单选择器共用）。 */
+export const MODEL_KIND_LABELS = {
+  chat: '对话写作模型',
+  embedding: '语义向量模型',
+} as const satisfies Record<ModelKind, string>;
+
 /** 模型单价与元信息：USD / 1M tokens 口径（界面需标注清晰）。 */
 export const modelDtoSchema = z.strictObject({
   id: uuidSchema,
@@ -17,6 +34,8 @@ export const modelDtoSchema = z.strictObject({
   /** 上游模型标识，如 `gpt-4o-mini`、`deepseek-chat` */
   modelId: z.string().min(1).max(128),
   displayName: z.string().min(1).max(128),
+  /** 模型能力分类（旧 payload 缺省为 `chat`，保证 100% 向后兼容） */
+  modelKind: modelKindSchema.default('chat'),
   /** 上下文窗口（tokens），未知时为 null */
   contextWindow: nonNegativeIntSchema.nullable(),
   inputPricePer1M: pricePerMillionSchema,
@@ -33,6 +52,8 @@ export const modelSummarySchema = z.strictObject({
   id: uuidSchema,
   modelId: z.string().min(1).max(128),
   displayName: z.string().min(1).max(128),
+  /** 模型能力分类（旧数据缺省为 `chat`） */
+  modelKind: modelKindSchema.default('chat'),
   contextWindow: nonNegativeIntSchema.nullable(),
   inputPricePer1M: pricePerMillionSchema,
   outputPricePer1M: pricePerMillionSchema,
@@ -47,6 +68,8 @@ export const createModelSchema = z
     providerId: uuidSchema,
     modelId: trimmedText(128),
     displayName: trimmedText(128),
+    /** 模型能力分类；未传时默认 `chat`（既有调用方零改动） */
+    modelKind: modelKindSchema.default('chat'),
     contextWindow: nonNegativeIntSchema.max(10_000_000).nullable().optional(),
     inputPricePer1M: pricePerMillionSchema.default(0),
     outputPricePer1M: pricePerMillionSchema.default(0),
@@ -62,6 +85,8 @@ export const updateModelSchema = z
   .strictObject({
     modelId: trimmedText(128).optional(),
     displayName: trimmedText(128).optional(),
+    /** 模型能力分类（可在对话模型 ↔ 语义向量模型之间切换） */
+    modelKind: modelKindSchema.optional(),
     contextWindow: nonNegativeIntSchema.max(10_000_000).nullable().optional(),
     inputPricePer1M: pricePerMillionSchema.optional(),
     outputPricePer1M: pricePerMillionSchema.optional(),

@@ -200,6 +200,10 @@ export const chapterSummaryDtoSchema = z
     keyEvents: z.array(z.string().min(1).max(KEY_EVENT_MAX_LENGTH)),
     charactersPresent: z.array(z.string().min(1).max(CHARACTER_NAME_MAX_LENGTH)),
     source: chapterSummarySourceSchema,
+    /** 本章摘要是否已生成语义向量（未配置 Embedding 模型 / 旧数据为 false） */
+    hasEmbedding: z.boolean().default(false),
+    /** 向量模型引用 `provider/modelId`，未向量化时为 null */
+    embeddingModelRef: z.string().max(256).nullable().default(null),
     updatedAt: isoDateTimeSchema.nullable(),
   })
   .describe('章节细纲与剧情摘要 DTO');

@@ -92,7 +92,7 @@ export const workflowTemplateDefinitionSchema = z
 
 export type WorkflowTemplateDefinitionDto = z.infer<typeof workflowTemplateDefinitionSchema>;
 
-/** `GET /api/v1/workflows/templates` 响应（内置 4 套模板）。 */
+/** `GET /api/v1/workflows/templates` 响应（内置 5 套模板）。 */
 export const workflowTemplatesResponseSchema = z
   .strictObject({
     templates: z.array(workflowTemplateDefinitionSchema),
@@ -191,6 +191,74 @@ export const workflowDeslopReportSchema = z
 
 export type WorkflowDeslopReport = z.infer<typeof workflowDeslopReportSchema>;
 export type WorkflowDeslopReportPayload = z.input<typeof workflowDeslopReportSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                         五维深度审校报告（deep_audit）                         */
+/* -------------------------------------------------------------------------- */
+
+/** 审校摘要长度上限（与 `llm_usage_logs.summary` 同口径）。 */
+const MAX_AUDIT_SUMMARY_LENGTH = 2_000;
+
+/** 单条审校问题文本长度上限。 */
+const MAX_AUDIT_ISSUE_LENGTH = 500;
+
+/** 单章五维审校问题清单条数上限（防模型刷屏）。 */
+const MAX_AUDIT_ISSUES_COUNT = 30;
+
+/** 五维评分（每维 0–100 整数，与 `criticScore` 同口径）。 */
+export const workflowAuditDimensionsSchema = z
+  .strictObject({
+    /** 设定一致性（人物、势力、世界观与前文是否矛盾） */
+    consistency: z.number().int().min(0).max(100),
+    /** 叙事节奏（松紧、推进速度与信息密度） */
+    pacing: z.number().int().min(0).max(100),
+    /** 人物口吻（角色台词与行为是否符合人设） */
+    characterVoice: z.number().int().min(0).max(100),
+    /** 钩子张力（章末悬念与追读动力） */
+    hookStrength: z.number().int().min(0).max(100),
+    /** 文笔质感（用词、句式与画面感） */
+    proseQuality: z.number().int().min(0).max(100),
+  })
+  .describe('单章五维审校得分');
+
+export type WorkflowAuditDimensions = z.infer<typeof workflowAuditDimensionsSchema>;
+export type WorkflowAuditDimensionsPayload = z.input<typeof workflowAuditDimensionsSchema>;
+
+/** 五维审校维度中文展示名（前端评分卡与服务端日志共用）。 */
+export const WORKFLOW_AUDIT_DIMENSION_LABELS = {
+  consistency: '设定一致性',
+  pacing: '叙事节奏',
+  characterVoice: '人物口吻',
+  hookStrength: '钩子张力',
+  proseQuality: '文笔质感',
+} as const satisfies Record<keyof WorkflowAuditDimensions, string>;
+
+/**
+ * 单章五维深度审校报告（落盘 `workflow_steps.audit_report_json`）。
+ * 仅 `deep_audit` 模板产出；旧批次 / 其它模板为 `null`（100% 向后兼容）。
+ */
+export const workflowAuditReportSchema = z
+  .strictObject({
+    /** 综合得分（0–100） */
+    overallScore: z.number().int().min(0).max(100),
+    /** 是否达到及格线 */
+    passed: z.boolean(),
+    /** 五个维度的分项得分 */
+    dimensions: workflowAuditDimensionsSchema,
+    /** 审校总评摘要 */
+    summary: z.string().max(MAX_AUDIT_SUMMARY_LENGTH).default(''),
+    /** 待修复问题清单 */
+    issues: z
+      .array(z.string().max(MAX_AUDIT_ISSUE_LENGTH))
+      .max(MAX_AUDIT_ISSUES_COUNT)
+      .default([]),
+    /** 本次记忆管家写入 / 更新的账本条目数 */
+    ledgerUpdatesCount: nonNegativeIntSchema.default(0),
+  })
+  .describe('单章五维深度审校报告');
+
+export type WorkflowAuditReport = z.infer<typeof workflowAuditReportSchema>;
+export type WorkflowAuditReportPayload = z.input<typeof workflowAuditReportSchema>;
 
 /* -------------------------------------------------------------------------- */
 /*                                批次配置快照                                 */
@@ -399,6 +467,8 @@ export const workflowStepDtoSchema = z
     blueprint: chapterBlueprintSchema.nullable().default(null),
     /** 本章去 AI 味对比报告（未执行去味 / 旧批次为 null） */
     deslopReport: workflowDeslopReportSchema.nullable().default(null),
+    /** 本章五维深度审校报告（仅 `deep_audit` 产出；旧批次为 null） */
+    auditReport: workflowAuditReportSchema.nullable().default(null),
     outputWordCount: nonNegativeIntSchema,
     inputTokens: tokenCountSchema,
     outputTokens: tokenCountSchema,

@@ -69,6 +69,12 @@ export const USAGE_SCENES = {
   bookDeconstruct: 'book-deconstruct',
   /** Change 7：定向去除 AI 腔套话的精修重写 */
   chapterDeslop: 'chapter-deslop',
+  /** Change 8：语义向量化（Embedding 模型测通 / 语义召回 / 索引重建） */
+  memoryEmbed: 'memory-embed',
+  /** Change 8：深度四阶质检流的编辑逐句精修 */
+  chapterEdit: 'chapter-edit',
+  /** Change 8：长文记忆校准（人物状态与伏笔账本自动推进） */
+  memoryReconcile: 'memory-reconcile',
 } as const;
 
 export type UsageScene = (typeof USAGE_SCENES)[keyof typeof USAGE_SCENES];
@@ -88,6 +94,9 @@ export const USAGE_SCENE_LABELS = {
   'toolbox-run': '创作工具盒',
   'book-deconstruct': 'AI 拆书',
   'chapter-deslop': '去 AI 味精修',
+  'memory-embed': '语义向量化',
+  'chapter-edit': '深度编辑精修',
+  'memory-reconcile': '长文记忆校准',
 } as const satisfies Record<UsageScene, string>;
 
 /** 场景展示名兜底：未知场景原样返回，避免前端渲染崩溃。 */
