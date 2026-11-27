@@ -16,6 +16,7 @@ import { createTestServer, type TestServerContext } from './helpers/in-memory.js
 import { bindRole, seedProviderAndModel } from './helpers/ai-fixtures.js';
 import { createBook, createChapter, createVolume } from './helpers/book-fixtures.js';
 import type { WorkflowRunRecord, WorkflowStepRecord } from '../repositories/types.js';
+import { requiredWorkflowRolesForTemplate } from '../routes/workflows.js';
 
 /**
  * Change 4 Wave 3A：`/api/v1/workflows` 批量流水线集成测试。
@@ -857,7 +858,7 @@ describe('/api/v1/workflows 模板目录与 HITL 审核', () => {
   }
 
   /* ------------------------------ 模板目录 ------------------------------ */
-  it('GET /workflows/templates 返回 4 套模板声明式元数据', async () => {
+  it('GET /workflows/templates 返回 5 套模板声明式元数据（含 deep_audit）', async () => {
     context = await createTestServer();
     const response = await context.app.inject({
       method: 'GET',
@@ -871,6 +872,7 @@ describe('/api/v1/workflows 模板目录与 HITL 审核', () => {
       'deconstruct_imitate',
       'blueprint_hitl',
       'viral_deslop',
+      'deep_audit',
     ]);
     expect(body.templates[0]).toMatchObject({
       requiresBlueprint: false,
@@ -880,6 +882,77 @@ describe('/api/v1/workflows 模板目录与 HITL 审核', () => {
     expect(body.templates[1]?.requiresBlueprint).toBe(true);
     expect(body.templates[2]?.supportsApprovalGate).toBe(true);
     expect(body.templates[3]?.enablesDeslopByDefault).toBe(true);
+    expect(body.templates[4]).toMatchObject({
+      name: '深度四阶质检流',
+      requiresBlueprint: false,
+      supportsApprovalGate: false,
+      defaultMode: 'full_pipeline',
+    });
+  });
+
+  it('requiredWorkflowRolesForTemplate：deep_audit 即使关闭摘要也要求 lorekeeper（outline_only 除外）', () => {
+    // 关闭 critic / summary 的 deep_audit 成文模式仍必须包含 lorekeeper（reconciling 账本校准）
+    expect(
+      requiredWorkflowRolesForTemplate('deep_audit', 'full_pipeline', {
+        enableCritic: false,
+        enableSummary: false,
+      }),
+    ).toEqual(['showrunner', 'writer', 'lorekeeper']);
+    expect(
+      requiredWorkflowRolesForTemplate('deep_audit', 'write_chapters', {
+        enableCritic: false,
+        enableSummary: false,
+      }),
+    ).toEqual(['writer', 'lorekeeper']);
+    // outline_only 不执行成文与记忆校准，无需 lorekeeper
+    expect(
+      requiredWorkflowRolesForTemplate('deep_audit', 'outline_only', {
+        enableCritic: true,
+        enableSummary: true,
+      }),
+    ).toEqual(['showrunner']);
+    // 其它模板行为与 Change 4–7 完全一致
+    expect(
+      requiredWorkflowRolesForTemplate('standard', 'full_pipeline', {
+        enableCritic: false,
+        enableSummary: false,
+      }),
+    ).toEqual(['showrunner', 'writer']);
+  });
+
+  it('POST /workflows/runs：deep_audit 默认开启 critic 与 summary，并需要 lorekeeper 绑定', async () => {
+    context = await createTestServer();
+    const seeded = await seedProviderAndModel(context);
+    for (const role of ['showrunner', 'writer', 'critic'] as const) {
+      await bindRole(context, role, seeded.modelId);
+    }
+    const book = await createBook(context.app, { title: '深度质检默认值' });
+
+    // 缺 lorekeeper → 409（即使显式关闭 enableSummary，deep_audit 仍需 lorekeeper 校准账本）
+    const blocked = await postRun(context, {
+      bookId: book.id,
+      mode: 'full_pipeline',
+      template: 'deep_audit',
+      enableSummary: false,
+      autoCreateChapters: { count: 1 },
+    });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json<ApiError>().code).toBe('AGENT_ROLE_UNBOUND');
+
+    await bindRole(context, 'lorekeeper', seeded.modelId);
+
+    const created = await postRun(context, {
+      bookId: book.id,
+      mode: 'full_pipeline',
+      template: 'deep_audit',
+      autoCreateChapters: { count: 1 },
+    });
+    expect(created.statusCode).toBe(201);
+    const detail = created.json<WorkflowRunDetailDto>();
+    expect(detail.template).toBe('deep_audit');
+    // 未显式传 false 时默认保持开启，保证四阶闭环完整
+    expect(detail.config.enableCritic).toBe(true);
+    expect(detail.config.enableSummary).toBe(true);
   });
 
   /* --------------------- deconstruct_imitate 蓝图校验 --------------------- */

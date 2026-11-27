@@ -36,6 +36,7 @@ import type {
   ChapterSummaryRepository,
   KnowledgeCardRepository,
   ReferenceLibraryRepository,
+  StoryLedgerRepository,
   ToolboxRunRepository,
   VolumeRepository,
   WorkflowRunRepository,
@@ -56,6 +57,10 @@ import {
   createInMemoryReferenceLibraryRepository,
   type InMemoryLibraryState,
 } from './in-memory-library.js';
+import {
+  createInMemoryStoryLedgerRepository,
+  type InMemoryStoryLedgerState,
+} from './in-memory-story-ledger.js';
 
 /** 测试主密钥（32 字节 hex，仅为测试固定值）。 */
 export const TEST_ENCRYPTION_KEY = 'a'.repeat(64);
@@ -81,6 +86,8 @@ export interface InMemoryStore {
   readonly toolboxRuns: ToolboxRunRepository;
   /** 参考书库仓储（Change 6） */
   readonly referenceLibrary: ReferenceLibraryRepository;
+  /** 人物状态 / 伏笔账本仓储（Change 8） */
+  readonly storyLedger: StoryLedgerRepository;
   /** 服务端与内存仓储共用的时钟（测试可通过 `clock` 选项注入可控时间）。 */
   readonly clock: () => Date;
   readonly state: {
@@ -105,6 +112,7 @@ export interface InMemoryStore {
     readonly referenceChapters: InMemoryLibraryState['chapters'];
     readonly referenceBlueprints: InMemoryLibraryState['blueprints'];
     readonly referenceBindings: InMemoryLibraryState['bindings'];
+    readonly storyLedger: InMemoryStoryLedgerState['entries'];
   };
 }
 
@@ -134,6 +142,7 @@ export function createInMemoryStore(options: { now?: () => Date } = {}): InMemor
   });
   const toolboxRepositories = createInMemoryToolboxRunRepository({ now });
   const libraryRepositories = createInMemoryReferenceLibraryRepository({ now });
+  const storyLedgerRepositories = createInMemoryStoryLedgerRepository({ now });
 
   const providerRepository: ProviderRepository = {
     async list() {
@@ -219,6 +228,7 @@ export function createInMemoryStore(options: { now?: () => Date } = {}): InMemor
         providerId: input.providerId,
         modelId: input.modelId,
         displayName: input.displayName,
+        modelKind: input.modelKind,
         contextWindow: input.contextWindow,
         inputPricePer1m: input.inputPricePer1m,
         outputPricePer1m: input.outputPricePer1m,
@@ -247,6 +257,16 @@ export function createInMemoryStore(options: { now?: () => Date } = {}): InMemor
       }
       modelMap.delete(id);
       return 'deleted';
+    },
+    async findEnabledEmbeddingModels(): Promise<ModelWithProviderRecord[]> {
+      return [...modelMap.values()]
+        .filter((model) => model.modelKind === 'embedding' && model.isEnabled)
+        .map((model) => {
+          const provider = providerMap.get(model.providerId);
+          return provider && provider.isEnabled ? { model, provider } : null;
+        })
+        .filter((item): item is ModelWithProviderRecord => item !== null)
+        .sort((a, b) => b.model.updatedAt.getTime() - a.model.updatedAt.getTime());
     },
   };
 
@@ -355,6 +375,7 @@ export function createInMemoryStore(options: { now?: () => Date } = {}): InMemor
     workflowRuns: workflowRepositories.workflowRuns,
     toolboxRuns: toolboxRepositories.toolboxRuns,
     referenceLibrary: libraryRepositories.referenceLibrary,
+    storyLedger: storyLedgerRepositories.storyLedger,
     clock: now,
     state: {
       providers: providerMap,
@@ -375,6 +396,7 @@ export function createInMemoryStore(options: { now?: () => Date } = {}): InMemor
       referenceChapters: libraryRepositories.state.chapters,
       referenceBlueprints: libraryRepositories.state.blueprints,
       referenceBindings: libraryRepositories.state.bindings,
+      storyLedger: storyLedgerRepositories.state.entries,
     },
   };
 }
@@ -527,6 +549,7 @@ export async function createTestServer(options: TestServerOptions = {}): Promise
     workflowRuns: store.workflowRuns,
     toolboxRuns: store.toolboxRuns,
     referenceLibrary: store.referenceLibrary,
+    storyLedger: store.storyLedger,
     workflowQueue,
     workflowEventBus,
     gateway: options.gateway ?? new ModelGateway(),

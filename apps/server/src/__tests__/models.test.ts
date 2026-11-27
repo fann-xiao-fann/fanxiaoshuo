@@ -4,7 +4,10 @@ import type {
   ModelDto,
   ModelListResponse,
   ProviderDto,
+  TestModelResponse,
 } from '@fanxiaoshuo/shared';
+import { ModelGateway } from '@fanxiaoshuo/agents';
+import { MockEmbeddingModelV4 } from 'ai/test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestServer, type TestServerContext } from './helpers/in-memory.js';
 
@@ -208,5 +211,69 @@ describe('/api/v1/models', () => {
     expect(blocked.statusCode).toBe(409);
     expect(blocked.json<ApiError>().code).toBe('CONFLICT');
     expect(context.store.state.providers.has(providerId)).toBe(true);
+  });
+
+  it('创建 / 更新 embedding 模型并在测通时回传向量维度', async () => {
+    const gateway = new ModelGateway({
+      createEmbeddingModel: () =>
+        new MockEmbeddingModelV4({
+          provider: 'mock-embedding-provider',
+          modelId: 'text-embedding-3-small',
+          doEmbed: {
+            embeddings: [[0.11, 0.22, 0.33, 0.44]],
+            usage: { tokens: 1000 },
+            warnings: [],
+          },
+        }),
+    });
+    context = await createTestServer({ gateway });
+    const providerId = await seedProvider(context);
+
+    const created = await context.app.inject({
+      method: 'POST',
+      url: '/api/v1/models',
+      payload: {
+        providerId,
+        modelId: 'text-embedding-3-small',
+        displayName: '语义向量小模型',
+        modelKind: 'embedding',
+        inputPricePer1M: 0.02,
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const model = created.json<ModelDto>();
+    expect(model.modelKind).toBe('embedding');
+    expect(model.inputPricePer1M).toBe(0.02);
+
+    // 未传 modelKind 的旧调用保持 chat（100% 向后兼容）
+    const chatModel = await context.app.inject({
+      method: 'POST',
+      url: '/api/v1/models',
+      payload: { providerId, modelId: 'gpt-4o-mini', displayName: '对话模型' },
+    });
+    expect(chatModel.statusCode).toBe(201);
+    const chatModelId = chatModel.json<ModelDto>().id;
+    expect(chatModel.json<ModelDto>().modelKind).toBe('chat');
+
+    const patched = await context.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/models/${chatModelId}`,
+      payload: { modelKind: 'embedding' },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json<ModelDto>().modelKind).toBe('embedding');
+
+    const tested = await context.app.inject({
+      method: 'POST',
+      url: `/api/v1/models/${model.id}/test`,
+    });
+    expect(tested.statusCode).toBe(200);
+    const result = tested.json<TestModelResponse>();
+    expect(result.success).toBe(true);
+    expect(result.replyPreview).toBe('向量连通正常（维度 4）');
+    expect(result.usageLogId).toBeTruthy();
+
+    // 用量日志必须落到 memory-embed 场景
+    expect(context.store.state.logs.some((log) => log.scene === 'memory-embed')).toBe(true);
   });
 });

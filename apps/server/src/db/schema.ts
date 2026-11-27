@@ -2,6 +2,7 @@ import type {
   ChapterBlueprint,
   ReferenceBlueprintData,
   ReferenceBookMetrics,
+  WorkflowAuditReport,
   WorkflowDeslopReport,
 } from '@fanxiaoshuo/shared';
 import {
@@ -51,6 +52,8 @@ export const llmModels = pgTable(
       .references(() => llmProviders.id, { onDelete: 'cascade' }),
     modelId: text('model_id').notNull(),
     displayName: text('display_name').notNull(),
+    // Change 8：模型能力分类 chat | embedding（旧行由默认值回填为 chat）
+    modelKind: text('model_kind').notNull().default('chat'),
     contextWindow: integer('context_window'),
     // numeric 以字符串读写，避免 JS 浮点误差影响价格精度（numeric(12,6)）
     inputPricePer1m: numeric('input_price_per_1m', { precision: 12, scale: 6 })
@@ -324,6 +327,9 @@ export const chapterSummaries = pgTable(
     charactersPresent: jsonb('characters_present').$type<string[]>().notNull().default([]),
     // manual | ai
     source: text('source').notNull().default('manual'),
+    // Change 8：章节摘要语义向量（未配置 Embedding 模型时保持 null）
+    embedding: pgVector('embedding'),
+    embeddingModelRef: text('embedding_model_ref'),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   (table) => [index('chapter_summaries_book_idx').on(table.bookId)],
@@ -424,6 +430,8 @@ export const workflowSteps = pgTable(
     blueprintJson: jsonb('blueprint_json').$type<ChapterBlueprint>(),
     // 本章去 AI 味前后对比报告（`viral_deslop` / 开启 enableDeslop 时落盘）
     deslopReportJson: jsonb('deslop_report_json').$type<WorkflowDeslopReport>(),
+    // Change 8：本章五维深度审校报告（仅 `deep_audit` 模板产出）
+    auditReportJson: jsonb('audit_report_json').$type<WorkflowAuditReport>(),
     outputWordCount: integer('output_word_count').notNull().default(0),
     inputTokens: integer('input_tokens').notNull().default(0),
     outputTokens: integer('output_tokens').notNull().default(0),
@@ -608,3 +616,57 @@ export type ReferenceBookRow = typeof referenceBooks.$inferSelect;
 export type ReferenceChapterRow = typeof referenceChapters.$inferSelect;
 export type ReferenceBlueprintRow = typeof referenceBlueprints.$inferSelect;
 export type BookReferenceBindingRow = typeof bookReferenceBindings.$inferSelect;
+
+/* -------------------------------------------------------------------------- */
+/*         Change 8：人物状态与伏笔追踪账本（story_ledger_entries，第 19 张表）        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 长文记忆层账本表（见 `openspec/changes/semantic-memory-and-deep-audit/design.md` 第 2 节）。
+ *
+ * 跨进程契约：`apps/worker` 使用原生 `pg` SQL 直接 upsert 完全相同的表名与列名，
+ * 任何重命名都会在集成阶段立刻暴露，禁止单侧修改。
+ *
+ * 关键约束：
+ * - `(book_id, entry_type, entity_name)` 唯一索引保证人工维护与 AI 校准
+ *   都走幂等 upsert，百章连载也不会产生重复脏行；
+ * - `last_chapter_id` 为 `ON DELETE SET NULL`，删章后条目仍保留，仅丢失最近出场指针；
+ * - `book_id` 为 `ON DELETE CASCADE`，彻底删书时账本随之清理。
+ *
+ * 默认值使用字面量（而非从 `@fanxiaoshuo/shared` 引入常量），避免 drizzle-kit
+ * 在生成迁移时需要解析工作区包的运行时产物。
+ */
+export const storyLedgerEntries = pgTable(
+  'story_ledger_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.id, { onDelete: 'cascade' }),
+    // character_state | foreshadowing | world_event
+    entryType: varchar('entry_type', { length: 32 }).notNull(),
+    entityName: varchar('entity_name', { length: 120 }).notNull(),
+    // active | planted | progressed | resolved | abandoned
+    status: varchar('status', { length: 32 }).notNull().default('active'),
+    summary: text('summary').notNull().default(''),
+    evidence: text('evidence').notNull().default(''),
+    lastChapterId: uuid('last_chapter_id').references(() => chapters.id, {
+      onDelete: 'set null',
+    }),
+    lastChapterTitle: varchar('last_chapter_title', { length: 120 }).notNull().default(''),
+    // manual | ai
+    source: varchar('source', { length: 16 }).notNull().default('manual'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('story_ledger_book_type_entity_unique').on(
+      table.bookId,
+      table.entryType,
+      table.entityName,
+    ),
+    index('story_ledger_book_type_status_idx').on(table.bookId, table.entryType, table.status),
+  ],
+);
+
+export type StoryLedgerEntryRow = typeof storyLedgerEntries.$inferSelect;

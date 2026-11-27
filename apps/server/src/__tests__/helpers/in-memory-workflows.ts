@@ -158,6 +158,7 @@ export function createInMemoryWorkflowRepositories(options: {
         criticIssues: [],
         blueprint: null,
         deslopReport: null,
+        auditReport: null,
         outputWordCount: 0,
         inputTokens: 0,
         outputTokens: 0,

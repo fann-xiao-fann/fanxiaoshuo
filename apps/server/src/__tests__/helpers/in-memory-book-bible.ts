@@ -135,6 +135,19 @@ export function createInMemoryBookBibleRepositories(options: {
     async delete(id) {
       return cardMap.delete(id);
     },
+
+    async updateEmbedding(cardId: string, embedding: number[], modelRef: string) {
+      const current = cardMap.get(cardId);
+      if (!current) {
+        return;
+      }
+      cardMap.set(cardId, {
+        ...current,
+        embedding: [...embedding],
+        embeddingModelRef: modelRef,
+        updatedAt: now(),
+      });
+    },
   };
 
   const chapterSummaryRepository: ChapterSummaryRepository = {
@@ -157,10 +170,26 @@ export function createInMemoryBookBibleRepositories(options: {
         keyEvents: [...input.keyEvents],
         charactersPresent: [...input.charactersPresent],
         source: input.source,
+        // 重新提炼摘要后旧向量作废，等待下一次 reindex 重建
+        embedding: null,
+        embeddingModelRef: null,
         updatedAt: now(),
       };
       summaryMap.set(record.chapterId, record);
       return record;
+    },
+
+    async updateEmbedding(chapterId: string, embedding: number[], modelRef: string) {
+      const current = summaryMap.get(chapterId);
+      if (!current) {
+        return;
+      }
+      summaryMap.set(chapterId, {
+        ...current,
+        embedding: [...embedding],
+        embeddingModelRef: modelRef,
+        updatedAt: now(),
+      });
     },
   };
 

@@ -120,5 +120,12 @@ export function createDrizzleKnowledgeCardRepository(db: Database): KnowledgeCar
         .returning({ id: knowledgeCards.id });
       return rows.length > 0;
     },
+
+    async updateEmbedding(cardId: string, embedding: number[], modelRef: string) {
+      await db
+        .update(knowledgeCards)
+        .set({ embedding, embeddingModelRef: modelRef, updatedAt: new Date() })
+        .where(eq(knowledgeCards.id, cardId));
+    },
   };
 }

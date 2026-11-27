@@ -21,6 +21,7 @@ import {
   referenceBookSummarySchema,
   referenceChapterDetailSchema,
   referenceChapterSummarySchema,
+  storyLedgerEntryDtoSchema,
   toolboxRunDetailSchema,
   toolboxRunSummarySchema,
   usageLogDtoSchema,
@@ -48,6 +49,7 @@ import {
   type ReferenceBookSummary,
   type ReferenceChapterDetail,
   type ReferenceChapterSummary,
+  type StoryLedgerEntryDto,
   type ToolboxRunDetail,
   type ToolboxRunSummary,
   type UsageLogDto,
@@ -72,6 +74,7 @@ import type {
   ReferenceBookRecord,
   ReferenceChapterMetaRecord,
   ReferenceChapterRecord,
+  StoryLedgerEntryRecord,
   ToolboxRunRecord,
   UsageLogRecord,
   VolumeAggregateRecord,
@@ -113,6 +116,7 @@ export function toModelDto(record: ModelRecord): ModelDto {
     providerId: record.providerId,
     modelId: record.modelId,
     displayName: record.displayName,
+    modelKind: record.modelKind,
     contextWindow: record.contextWindow,
     inputPricePer1M: record.inputPricePer1m,
     outputPricePer1M: record.outputPricePer1m,
@@ -127,6 +131,7 @@ export function toModelSummary(record: ModelRecord): ModelSummary {
     id: record.id,
     modelId: record.modelId,
     displayName: record.displayName,
+    modelKind: record.modelKind,
     contextWindow: record.contextWindow,
     inputPricePer1M: record.inputPricePer1m,
     outputPricePer1M: record.outputPricePer1m,
@@ -350,6 +355,8 @@ export function toChapterSummaryDto(record: ChapterSummaryRecord): ChapterSummar
     keyEvents: record.keyEvents,
     charactersPresent: record.charactersPresent,
     source: record.source,
+    hasEmbedding: record.embedding !== null && record.embedding.length > 0,
+    embeddingModelRef: record.embeddingModelRef,
     updatedAt: record.updatedAt.toISOString(),
   });
 }
@@ -406,6 +413,7 @@ export function toWorkflowStepDto(record: WorkflowStepRecord): WorkflowStepDto {
     criticIssues: record.criticIssues,
     blueprint: record.blueprint,
     deslopReport: record.deslopReport,
+    auditReport: record.auditReport,
     outputWordCount: record.outputWordCount,
     inputTokens: record.inputTokens,
     outputTokens: record.outputTokens,
@@ -544,5 +552,27 @@ export function toReferenceBookDetailDto(
     ...toReferenceBookSummaryDto(record),
     chapters: chapters.map(toReferenceChapterSummaryDto),
     blueprints: blueprints.map(toReferenceBlueprintDto),
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/*         Change 8：人物状态与伏笔追踪账本 DTO 映射（story_ledger_entries）         */
+/* -------------------------------------------------------------------------- */
+
+/** 账本条目记录 → 对外 DTO。 */
+export function toStoryLedgerEntryDto(record: StoryLedgerEntryRecord): StoryLedgerEntryDto {
+  return storyLedgerEntryDtoSchema.parse({
+    id: record.id,
+    bookId: record.bookId,
+    entryType: record.entryType,
+    entityName: record.entityName,
+    status: record.status,
+    summary: record.summary,
+    evidence: record.evidence,
+    lastChapterId: record.lastChapterId,
+    lastChapterTitle: record.lastChapterTitle,
+    source: record.source,
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
   });
 }

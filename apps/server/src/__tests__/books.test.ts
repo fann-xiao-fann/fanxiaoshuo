@@ -476,4 +476,48 @@ describe('整本导出 TXT / Markdown', () => {
     expect(trashed.statusCode).toBe(404);
     expect(trashed.json<ApiError>().code).toBe('BOOK_NOT_FOUND');
   });
+
+  it('按番茄 / 起点平台排版导出并返回带平台后缀的下载头', async () => {
+    context = await createTestServer();
+    const book = await createBook(context.app, {
+      title: '修仙录',
+      authorPenName: '青云客',
+      synopsis: '凡人少年逆天改命。',
+    });
+    const volume = await createVolume(context.app, book.id, { title: '风起' });
+    const chapter = await createChapter(context.app, book.id, {
+      title: '雪落无声',
+      volumeId: volume.id,
+    });
+    await saveChapterContent(context.app, chapter.id, {
+      contentText: '少年提剑入山。\n山门大开。',
+      expectedVersion: 1,
+    });
+
+    const fanqie = await context.app.inject({
+      method: 'GET',
+      url: `/api/v1/books/${book.id}/export?format=fanqie`,
+    });
+    expect(fanqie.statusCode).toBe(200);
+    expect(fanqie.headers['content-type']).toBe('text/plain; charset=utf-8');
+    expect(String(fanqie.headers['content-disposition'])).toContain(
+      `filename*=UTF-8''${encodeURIComponent('修仙录-番茄排版.txt')}`,
+    );
+    expect(fanqie.body.startsWith('书名：修仙录\n\n作者：青云客\n\n简介：凡人少年逆天改命。')).toBe(
+      true,
+    );
+    expect(fanqie.body).toContain('第1章 雪落无声');
+    expect(fanqie.body).toContain('　　少年提剑入山。\n\n　　山门大开。');
+
+    const qidian = await context.app.inject({
+      method: 'GET',
+      url: `/api/v1/books/${book.id}/export?format=qidian`,
+    });
+    expect(qidian.statusCode).toBe(200);
+    expect(String(qidian.headers['content-disposition'])).toContain(
+      `filename*=UTF-8''${encodeURIComponent('修仙录-起点排版.txt')}`,
+    );
+    expect(qidian.body).toContain('=== 第1卷 风起 ===');
+    expect(qidian.body).toContain('第1章 雪落无声\n\n　　少年提剑入山。\n　　山门大开。');
+  });
 });

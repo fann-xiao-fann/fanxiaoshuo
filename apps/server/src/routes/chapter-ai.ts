@@ -35,6 +35,7 @@ import { ApiError } from '../errors.js';
 import { toChapterDetailDto, toRevisionSummary } from '../mapping/dto.js';
 import type { ChapterMetaRecord, ChapterRecord } from '../repositories/types.js';
 import { resolveRoleModel } from '../services/model-resolver.js';
+import { tryComputeQueryEmbedding } from './memory.js';
 import type { ServerDependencies } from '../server-deps.js';
 import {
   chapterNotFound,
@@ -72,6 +73,8 @@ async function assembleContextForChapter(
   const volumeAggregates = await deps.volumes.listByBook(chapter.bookId, 'active');
   const chapterMetas = await deps.chapters.listByBook(chapter.bookId, 'active');
   const summaries = await deps.chapterSummaries.listByBook(chapter.bookId);
+  // Change 8：账本注入与可选语义召回（无 Embedding 模型 / 上游抖动时静默降级）
+  const ledgerEntries = await deps.storyLedger.listByBook(chapter.bookId);
 
   const activeVolumeIds = new Set(volumeAggregates.map((entry) => entry.volume.id));
   const ordered: ChapterMetaRecord[] = [];
@@ -106,6 +109,7 @@ async function assembleContextForChapter(
       chapterTitle: meta.title,
       summary: summary.summary,
       keyEvents,
+      embedding: summary.embedding,
     });
   }
 
@@ -134,6 +138,25 @@ async function assembleContextForChapter(
   const currentSummary = summaryByChapter.get(chapter.id);
   const role: AgentRole | undefined = 'role' in input ? input.role : undefined;
 
+  // 存在已向量化的设定卡或摘要时才尝试计算查询向量：未配置模型 / 上游异常一律降级为 null。
+  const hasVectors =
+    cardRecords.some((card) => (card.embedding?.length ?? 0) > 0) ||
+    summaries.some((summary) => (summary.embedding?.length ?? 0) > 0);
+  const queryText = [
+    chapter.title,
+    input.currentContentText ?? chapter.contentText,
+    currentSummary?.outline ?? '',
+    input.instruction ?? '',
+  ]
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .join('\n');
+  const { embedding: queryEmbedding } = await tryComputeQueryEmbedding(
+    deps,
+    queryText,
+    hasVectors,
+  );
+
   return assembleChapterContext({
     book: {
       title: book.book.title,
@@ -161,6 +184,15 @@ async function assembleContextForChapter(
       : null,
     cards,
     recentSummaries,
+    storyLedger: ledgerEntries.map((entry) => ({
+      id: entry.id,
+      entryType: entry.entryType,
+      entityName: entry.entityName,
+      status: entry.status,
+      summary: entry.summary,
+      evidence: entry.evidence,
+      lastChapterTitle: entry.lastChapterTitle,
+    })),
     prevChapter,
     chapter: {
       title: chapter.title,
@@ -178,6 +210,7 @@ async function assembleContextForChapter(
       maxRecentSummaries: input.maxRecentSummaries,
       maxContextTokens: input.maxContextTokens,
       ...(input.targetWords === undefined ? {} : { targetWords: input.targetWords }),
+      queryEmbedding,
     },
   });
 }

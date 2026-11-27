@@ -12,6 +12,7 @@ import { registerChapterRevisionRoutes } from './routes/chapter-revisions.js';
 import { registerChapterRoutes } from './routes/chapters.js';
 import { registerHealthRoutes } from './routes/health.js';
 import { registerLibraryRoutes } from './routes/library.js';
+import { registerMemoryRoutes } from './routes/memory.js';
 import { registerModelRoutes } from './routes/models.js';
 import { registerProviderRoutes } from './routes/providers.js';
 import { registerRuntimeRoutes } from './routes/runtime.js';
@@ -113,6 +114,9 @@ export async function buildServer(deps: ServerDependencies): Promise<FastifyInst
 
   // Change 6：参考书库（导入 / 筛选 / AI 拆书蓝图 / 作品绑定）
   registerLibraryRoutes(app, deps);
+
+  // Change 8：语义记忆（状态 / 重建 / 混合检索）与人物状态·伏笔账本
+  registerMemoryRoutes(app, deps);
 
   return app;
 }

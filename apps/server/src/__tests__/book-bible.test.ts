@@ -288,6 +288,8 @@ describe('Book Bible：总大纲 / 设定卡 / 章节摘要', () => {
       keyEvents: [],
       charactersPresent: [],
       source: 'manual',
+      hasEmbedding: false,
+      embeddingModelRef: null,
       updatedAt: null,
     });
 
