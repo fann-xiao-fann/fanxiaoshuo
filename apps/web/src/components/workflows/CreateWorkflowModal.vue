@@ -166,6 +166,9 @@ function templateBadges(definition: WorkflowTemplateDefinitionDto): string[] {
   if (definition.enablesDeslopByDefault) {
     badges.push('默认去 AI 味');
   }
+  if (definition.id === 'deep_audit') {
+    badges.push('五维质检', '记忆账本校准');
+  }
   return badges;
 }
 
@@ -277,6 +280,7 @@ function resetForm(): void {
  * 切换模板时智能联动默认值：
  * - `blueprint_hitl` 锁定 `full_pipeline`；
  * - `viral_deslop` 默认开启去 AI 味精修；
+ * - `deep_audit` 默认开启审稿质检与摘要提炼（五维审校与记忆账本校准依赖两者）；
  * - `deconstruct_imitate` 加载参考蓝图并预选当前书籍绑定的蓝图。
  */
 function selectTemplate(next: WorkflowTemplate): void {
@@ -287,6 +291,11 @@ function selectTemplate(next: WorkflowTemplate): void {
   }
   mode.value = definition.supportsApprovalGate ? 'full_pipeline' : definition.defaultMode;
   enableDeslop.value = definition.enablesDeslopByDefault;
+  if (next === 'deep_audit') {
+    // 五维审校与记忆账本校准是 deep_audit 的固有阶段，强制勾选避免链路缺失
+    enableCritic.value = true;
+    enableSummary.value = true;
+  }
   if (!definition.requiresBlueprint) {
     referenceBlueprintId.value = null;
     return;
@@ -594,7 +603,7 @@ async function submit(): Promise<void> {
           <div>
             <div class="fx-wf-section__title">工作流模板</div>
             <div class="fx-wf-section__hint">
-              同一套引擎的 4 种流派：标准流水线、拆书仿写分段、蓝图人审协同、爆款节奏去 AI 味。
+              同一套引擎的 5 种流派：标准流水线、拆书仿写分段、蓝图人审协同、爆款节奏去 AI 味、深度四阶质检。
               切换模板会自动联动推荐参数，仍可在下方微调。
             </div>
           </div>
@@ -639,6 +648,32 @@ async function submit(): Promise<void> {
           先批量生成全批章节蓝图并暂停待人工审核，批准后再成文。批次会停在「待人工审核蓝图」门禁，
           你可以在详情页逐章编辑目标 / 节拍 / 冲突 / 转折 / 伏笔 / 人物状态 / 章尾钩子，
           确认后才会消耗 Token 撰写正文。
+        </n-alert>
+
+        <!-- 深度四阶质检流：阶段说明条 -->
+        <n-alert v-if="template === 'deep_audit'" type="success" :bordered="false">
+          <div class="fx-wf-stage-flow">
+            <span class="fx-wf-stage-flow__title">深度四阶质检流程</span>
+            <span
+              v-for="(stage, stageIndex) in ['执笔成文', '编辑精修', '五维审校返工', '记忆账本校准']"
+              :key="stage"
+              class="fx-wf-stage-flow__stage"
+            >
+              <span class="fx-wf-stage-flow__index">{{ stageIndex + 1 }}</span>
+              {{ stage }}
+              <span
+                v-if="stageIndex < 3"
+                class="fx-wf-stage-flow__arrow"
+                aria-hidden="true"
+              >
+                →
+              </span>
+            </span>
+          </div>
+          <div class="fx-wf-stage-flow__desc">
+            已自动勾选「开启审稿质检」与「开启摘要提炼」：审校未达及格分时按弱项维度定向返工，
+            结束后由记忆管家幂等更新人物状态与伏笔账本。
+          </div>
         </n-alert>
 
         <!-- 拆书仿写分段流专属配置 -->

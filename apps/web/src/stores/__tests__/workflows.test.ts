@@ -1,6 +1,7 @@
 import {
   WORKFLOW_TEMPLATE_DEFINITIONS,
   type ChapterBlueprint,
+  type WorkflowAuditReport,
   type WorkflowDeslopReport,
   type WorkflowEvent,
   type WorkflowRunConfig,
@@ -81,6 +82,22 @@ const DESLOP_REPORT: WorkflowDeslopReport = {
   scoreAfter: 100,
 };
 
+/** Change 8：`deep_audit` 五维审校报告（落盘 `workflow_steps.audit_report_json`）。 */
+const AUDIT_REPORT: WorkflowAuditReport = {
+  overallScore: 82,
+  passed: true,
+  dimensions: {
+    consistency: 88,
+    pacing: 79,
+    characterVoice: 84,
+    hookStrength: 90,
+    proseQuality: 69,
+  },
+  summary: '设定一致，章尾钩子有力，文笔可再收紧。',
+  issues: ['第 3 段叙述略拖沓'],
+  ledgerUpdatesCount: 2,
+};
+
 function makeStep(overrides: Partial<WorkflowStepDto> = {}): WorkflowStepDto {
   return {
     id: STEP_1,
@@ -97,6 +114,7 @@ function makeStep(overrides: Partial<WorkflowStepDto> = {}): WorkflowStepDto {
     criticIssues: [],
     blueprint: null,
     deslopReport: null,
+    auditReport: null,
     outputWordCount: 0,
     inputTokens: 0,
     outputTokens: 0,
@@ -628,7 +646,9 @@ describe('useWorkflowsStore · 模板目录与筛选', () => {
       'deconstruct_imitate',
       'blueprint_hitl',
       'viral_deslop',
+      'deep_audit',
     ]);
+    expect(store.templateById('deep_audit')?.name).toBe('深度四阶质检流');
 
     const remote: WorkflowTemplateDefinitionDto[] = WORKFLOW_TEMPLATE_DEFINITIONS.map((item) =>
       item.id === 'viral_deslop' ? { ...item, tagline: '服务端最新卖点' } : { ...item },
@@ -725,12 +745,18 @@ describe('useWorkflowsStore · 蓝图人审协同流', () => {
     expect(store.selectedRun?.finishedAt).toBeNull();
   });
 
-  it('阶段事件 segmenting / refining / deslopping 直接合并而不触发补拉', () => {
+  it('阶段事件 segmenting / refining / deslopping / editing / reconciling 直接合并而不触发补拉', () => {
     store.runs = [makeSummary({ status: 'running' })];
     store.selectedRunId = RUN_ID;
     store.selectedRun = makeDetail({ status: 'running' });
 
-    for (const stage of ['segmenting', 'refining', 'deslopping'] as const) {
+    for (const stage of [
+      'segmenting',
+      'refining',
+      'deslopping',
+      'editing',
+      'reconciling',
+    ] as const) {
       store.applyWorkflowEvent(
         makeEvent({
           stepId: STEP_1,
@@ -853,5 +879,29 @@ describe('useWorkflowsStore · 蓝图人审协同流', () => {
     expect(report?.beforeClicheCount).toBe(6);
     expect(report?.afterClicheCount).toBe(0);
     expect(report?.scoreAfter).toBe(100);
+  });
+
+  it('deep_audit 五维报告随详情下发后可被直接读取', () => {
+    store.selectedRunId = RUN_ID;
+    store.selectedRun = makeDetail({
+      status: 'completed',
+      template: 'deep_audit',
+      steps: [
+        makeStep({
+          status: 'completed',
+          stage: 'reconciling',
+          criticScore: 82,
+          auditReport: AUDIT_REPORT,
+        }),
+      ],
+    });
+
+    const report = store.selectedRun?.steps[0]?.auditReport;
+    expect(report?.overallScore).toBe(82);
+    expect(report?.passed).toBe(true);
+    expect(report?.dimensions.consistency).toBe(88);
+    expect(report?.dimensions.proseQuality).toBe(69);
+    expect(report?.ledgerUpdatesCount).toBe(2);
+    expect(store.selectedRun?.steps[0]?.stage).toBe('reconciling');
   });
 });

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import {
+  MODEL_KINDS,
+  MODEL_KIND_LABELS,
   createModelSchema,
   updateModelSchema,
   type CreateModelInputPayload,
   type ModelDto,
+  type ModelKind,
   type ProviderDto,
   type UpdateModelInputPayload,
 } from '@fanxiaoshuo/shared';
@@ -40,6 +43,7 @@ const form = reactive({
   providerId: null as string | null,
   modelId: '',
   displayName: '',
+  modelKind: 'chat' as ModelKind,
   contextWindow: null as number | null,
   inputPricePer1M: 0,
   outputPricePer1M: 0,
@@ -59,6 +63,14 @@ const providerOptions = computed(() =>
   })),
 );
 
+/** 模型能力类型（`chat` 对话写作 / `embedding` 语义向量），默认对话模型。 */
+const modelKindOptions = MODEL_KINDS.map((kind) => ({
+  label: MODEL_KIND_LABELS[kind],
+  value: kind,
+}));
+
+const isEmbeddingKind = computed(() => form.modelKind === 'embedding');
+
 watch(
   () => props.show,
   (visible) => {
@@ -71,6 +83,7 @@ watch(
       form.providerId = props.providers.find((item) => item.isEnabled)?.id ?? null;
       form.modelId = '';
       form.displayName = '';
+      form.modelKind = 'chat';
       form.contextWindow = null;
       form.inputPricePer1M = 0;
       form.outputPricePer1M = 0;
@@ -80,6 +93,7 @@ watch(
     form.providerId = model.providerId;
     form.modelId = model.modelId;
     form.displayName = model.displayName;
+    form.modelKind = model.modelKind;
     form.contextWindow = model.contextWindow;
     form.inputPricePer1M = model.inputPricePer1M;
     form.outputPricePer1M = model.outputPricePer1M;
@@ -103,6 +117,7 @@ function handleSubmit(): void {
   const common = {
     modelId: form.modelId.trim(),
     displayName: form.displayName.trim(),
+    modelKind: form.modelKind,
     contextWindow: form.contextWindow === null ? null : Math.round(form.contextWindow),
     inputPricePer1M:
       typeof form.inputPricePer1M === 'number' && Number.isFinite(form.inputPricePer1M)
@@ -174,6 +189,16 @@ function handleSubmit(): void {
             placeholder="例如：DeepSeek Chat（主力写手）"
             maxlength="128"
           />
+        </n-form-item>
+        <n-form-item label="模型能力类型" required>
+          <n-select v-model:value="form.modelKind" :options="modelKindOptions" />
+          <div class="fx-form-hint">
+            {{
+              isEmbeddingKind
+                ? '语义向量模型只用于全书设定卡 / 章节摘要的 pgvector 索引与语义召回，不能绑定给写书角色。'
+                : '对话写作模型用于总编策划、设定档案员、执笔写手与审稿质检。'
+            }}
+          </div>
         </n-form-item>
         <n-form-item label="上下文窗口（tokens）">
           <n-input-number
