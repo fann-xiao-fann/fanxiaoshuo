@@ -2,7 +2,7 @@
 
 面向内部批量网文创作的 **AI 工作台**：用一组分工明确的写书 Agent 串起「立项起盘 → 设定集维护 → 拆细纲 → 逐章成文 → 审稿返工 → 校审导出」流水线，并提供模型配置、Token/费用计量与基础设施健康诊断。
 
-> 本仓库为 **pnpm + TypeScript（strict）Monorepo**。现已完整交付 **Change 1–7 全部工作台模块（零占位页）**：**Change 1**（工作区骨架 / 契约 / 模型配置中心 / 运行期底座 / 工作台外壳）、**Change 2**（书架书库、卷章目录树、TipTap 长文编辑器、历史快照与安全回滚、整本导出 TXT/MD）、**Change 3**（Book Bible 设定记忆层、预算感知上下文组装、编辑器内流式 AI 写作与原子 AI 快照留底应用）、**Change 4**（多 Agent 批量写书流水线引擎、审稿返工闭环、预算熔断与 `/workflows` 实时控制台）、**Change 5**（Schema 驱动创作工具盒 `/toolbox`：6 大单点创作工具、作品上下文注入、持久化历史、一键沉淀设定卡/总大纲）、**Change 6**（合规参考书库与 AI 拆书中心 `/library`：本地 TXT·MD·EPUB 智能拆章、番茄/起点风向书单 CSV·JSON 导入、AI 拆书生成黄金三章与文风 DNA 蓝图、绑定作品后自动注入章内 AI 写作与批量流水线）与 **Change 7**（多流派工作流模板引擎与 HITL 人工门禁：标准全链路 / 拆书仿写多拍分段流 / 蓝图人审双阶段门禁流 / 爆款平台风味与确定性去 AI 味流）。
+> 本仓库为 **pnpm + TypeScript（strict）Monorepo**。现已完整交付 **Change 1–8 全部工作台模块（零占位页，一期 + 二期完整闭环）**：**Change 1**（工作区骨架 / 契约 / 模型配置中心 / 运行期底座 / 工作台外壳）、**Change 2**（书架书库、卷章目录树、TipTap 长文编辑器、历史快照与安全回滚、整本导出）、**Change 3**（Book Bible 设定记忆层、预算感知上下文组装、编辑器内流式 AI 写作与原子 AI 快照留底应用）、**Change 4**（多 Agent 批量写书流水线引擎、审稿返工闭环、预算熔断与 `/workflows` 实时控制台）、**Change 5**（Schema 驱动创作工具盒 `/toolbox`：6 大单点创作工具、作品上下文注入、持久化历史、一键沉淀设定卡/总大纲）、**Change 6**（合规参考书库与 AI 拆书中心 `/library`：本地 TXT·MD·EPUB 智能拆章、番茄/起点风向书单 CSV·JSON 导入、AI 拆书蓝图与自动上下文注入）、**Change 7**（多流派工作流模板引擎与 HITL 人工门禁：标准全链路 / 拆书仿写多拍分段流 / 蓝图人审双阶段门禁流 / 爆款平台风味与去 AI 味流）与 **Change 8**（pgvector 语义向量网关与混合语义召回、动态人物状态与伏笔追踪账本、OpenNovel 风格四阶段深度质检工作流 `deep_audit` 以及番茄/起点平台排版规范导出）。
 
 ---
 
@@ -86,7 +86,7 @@ pnpm env:init
 # 2）启动 PostgreSQL(pgvector) + Redis 容器
 pnpm docker:up
 
-# 3）执行数据库迁移（创建全部 18 张核心表，含 pgvector 向量列、批量流水线、创作工具盒与参考书库/拆书蓝图表；可重复执行，幂等）
+# 3）执行数据库迁移（创建全部 19 张核心表，含 pgvector 向量列、人物状态与伏笔账本、批量流水线、创作工具盒与参考书库/拆书蓝图表；可重复执行，幂等）
 pnpm db:migrate
 
 # 4）同时启动 server + worker + web 开发进程
@@ -109,11 +109,11 @@ pnpm dev
 ### 首次使用建议流程
 
 1. 打开 `/models`，新增 Provider（上游中转站或官方 API）并填写 API Key（前端仅展示脱敏值）。
-2. 在 Provider 下新增模型并配置输入/输出单价。
-3. 为 4 个写书角色绑定默认模型，点击「一键测通」验证连通性（会真实调用并落盘用量日志）。
+2. 在 Provider 下新增对话模型（`chat`）与可选的语义向量模型（`embedding`）并配置输入/输出单价，均可一键测通并落盘用量日志。
+3. 为 4 个写书角色绑定默认对话模型，点击「一键测通」验证连通性（语义向量模型会在全书索引与语义召回中自动启用）。
 4. 打开 `/runtime` 确认 PG / Redis / Worker 诊断卡片全部绿色，触发一次冒烟任务观察 SSE 状态流转。
-5. 打开 `/books` 新建作品 → 进入 `/books/:bookId` 建卷建章 → 在右侧「设定集」维护全书总大纲与 6 类设定卡、在「本章记忆」编写细纲或调用 `lorekeeper` 一键提炼摘要 → 在「AI 写作」预览 Token 预算并发起续写/扩写/改写/润色流式生成，确认后自动留底 `ai` 快照写回正文 → 随时在历史版本一键回滚或「导出」整本 TXT / Markdown。
-6. 打开 `/workflows` 点击「新建批量批次」→ 选择 4 套内置流派模板（标准全链路 / 拆书仿写分段流 / 蓝图人审门禁流 / 爆款去 AI 味流）、目标作品与章节（或按卷自动建章）、参考蓝图/分段数/平台风味/去 AI 味开关与 `maxCostUsd` 费用熔断上限 → 实时观察逐章阶段流转、审稿得分与去 AI 味前后对比徽标；选择「蓝图人审门禁流」时会自动停在 `awaiting_approval` 供在线微调每章蓝图后一键「批准蓝图并放行成文」，支持随时暂停、上调预算断点续跑、取消、单步重试，并一键跳回对应章节编辑器审阅。
+5. 打开 `/books` 新建作品 → 进入 `/books/:bookId` 建卷建章 → 在右侧「设定集」维护全书总大纲与 6 类设定卡、在「账本记忆」管理人物状态与伏笔账本、从当前章 AI 校准或一键重建 pgvector 语义索引并测试语义召回、在「本章记忆」编写细纲或提炼摘要 → 在「AI 写作」预览 Token 预算并发起流式生成 → 随时回滚快照或从目录树「导出」纯文本 / Markdown / 番茄小说排版 TXT / 起点中文网排版 TXT。
+6. 打开 `/workflows` 点击「新建批量批次」→ 选择 5 套内置流派模板（标准全链路 / 拆书仿写分段流 / 蓝图人审门禁流 / 爆款去 AI 味流 / 深度四阶质检流 `deep_audit`）、目标作品与章节（或按卷自动建章）与 `maxCostUsd` 费用熔断上限 → 实时观察逐章阶段流转（含 `editing` / `reconciling`）、五维审校评分卡与去 AI 味前后对比徽标；选择「蓝图人审门禁流」时自动停在 `awaiting_approval` 供在线微调后一键批准放行。
 7. 打开 `/toolbox`（或在写作工作区「设定集」面板点击「工具盒生成」携带当前书籍上下文直达）→ 选择书名简介、人物卡、世界观势力、金手指、剧情钩子或片段质检 6 大内置工具，`Ctrl/Cmd+Enter` 一键生成结构化卡片，直接「存为设定卡」或「写入全书大纲」，并在「创作历史」随时回看与清理。
 8. 打开 `/library`（合规参考书库与拆书中心）→ 导入自有/公版 TXT·MD（自动 UTF-8/GB18030 解码与中文章节切分）、标准 EPUB 或番茄/起点风向书单 CSV/JSON → 一键「AI 拆书」提炼黄金三章节奏图谱与文风 DNA 蓝图（严禁照搬原著人名与桥段）→ 在蓝图库在线精调指令并一键「应用到作品」，章内 AI 写作与后台批量流水线均会自动吸收该蓝图的节奏与文风约束。
 
@@ -197,7 +197,7 @@ pnpm --filter @fanxiaoshuo/web run typecheck
 | POST | `/books/:bookId/restore` | 从回收站恢复作品 |
 | GET | `/books/:bookId/tree` | 卷章目录树（分卷 + 章节顺序，驱动左侧大纲） |
 | GET | `/books/:bookId/trash` | 作品回收站内的分卷 / 章节清单 |
-| GET | `/books/:bookId/export` | 整本导出（`format=txt\|md`，返回文件流 + `Content-Disposition`） |
+| GET | `/books/:bookId/export` | 整本导出（`format=txt\|md\|fanqie\|qidian`，支持番茄与起点规范排版，返回文件流 + RFC 5987 `Content-Disposition`） |
 | POST | `/books/:bookId/volumes` | 新建分卷 |
 | PUT | `/books/:bookId/volumes/reorder` | 分卷排序 |
 | PUT | `/books/:bookId/chapters/reorder` | 章节同卷排序与跨卷移动（单事务） |
@@ -224,11 +224,11 @@ pnpm --filter @fanxiaoshuo/web run typecheck
 | POST | `/chapters/:chapterId/ai/stream` | 章内流式 AI 写作（`continue` / `expand` / `rewrite` / `polish`，POST+SSE 推送 `start`/`delta`/`done`/`error`，支持中止与用量审计） |
 | POST | `/chapters/:chapterId/ai/apply` | 原子应用 AI 正文（单事务校验 `expectedVersion` → 先留底 `source: 'ai'` 不可变快照 → 更新正文与版本 +1） |
 
-### 多 Agent 批量流水线与多流派模板 / HITL 门禁（Change 4 & Change 7）
+### 多 Agent 批量流水线与多流派模板 / HITL 门禁 / 深度四阶质检（Change 4, 7 & 8）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/workflows/templates` | 获取 4 套内置流派模板目录（`standard` / `deconstruct_imitate` / `blueprint_hitl` / `viral_deslop`） |
+| GET | `/workflows/templates` | 获取 5 套内置流派模板目录（`standard` / `deconstruct_imitate` / `blueprint_hitl` / `viral_deslop` / `deep_audit`） |
 | GET | `/workflows/runs` | 分页筛选批量流水线列表（支持 `bookId` / `status` / `template` / `page` / `pageSize`） |
 | POST | `/workflows/runs` | 创建批量流水线并入队（前置校验蓝图与角色绑定；`deconstruct_imitate` 缺蓝图返回 `409 REFERENCE_BLUEPRINT_REQUIRED`；支持 `chapterIds` 或 `autoCreateChapters` 互斥建章） |
 | GET | `/workflows/runs/:runId` | 查询批次详情（含模板、批准状态、配置快照、累计 Token/费用、逐章有序步骤、结构化蓝图、去 AI 味前后对比报告、审稿得分与留底快照 ID） |
@@ -267,6 +267,17 @@ pnpm --filter @fanxiaoshuo/web run typecheck
 | GET | `/library/blueprints` | 拆书蓝图库分页筛选（`platformFlavor` / `referenceBookId` / `q`） |
 | GET/PATCH/DELETE | `/library/blueprints/:blueprintId` | 蓝图详情、在线精调（标题/摘要/`promptDirective` 等）、删除（自动级联清理书籍绑定） |
 | GET/PUT | `/books/:bookId/reference-blueprint` | 查询 / 绑定或解绑当前创作作品的参考风格蓝图（绑定后自动注入章内 AI 写作与 Worker 批量流水线） |
+
+### pgvector 语义记忆与人物状态/伏笔账本（Change 8）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/books/:bookId/memory/status` | 查询作品向量索引覆盖率（设定卡/摘要已向量化数、活跃账本数与当前默认 Embedding 模型） |
+| POST | `/books/:bookId/memory/reindex` | 经统一网关批量向量化设定卡与章节摘要写入 pgvector（无可用 Embedding 模型返回 `409 EMBEDDING_MODEL_NOT_CONFIGURED`） |
+| POST | `/books/:bookId/memory/search` | 混合语义检索（向量余弦相似度 + 关键词），跨设定卡、章节摘要与账本条目返回排序结果 |
+| GET/POST | `/books/:bookId/ledger` | 查询/筛选（`entryType` / `status` / `q`）与新增/幂等更新人物状态、伏笔线索或世界事件账本条目 |
+| PATCH/DELETE | `/books/:bookId/ledger/:entryId` | 编辑或删除单条账本条目 |
+| POST | `/chapters/:chapterId/ledger/reconcile` | 调用 `lorekeeper` 从本章正文校准人物状态与伏笔进度（幂等 upsert 并落盘 `memory-reconcile` 用量） |
 
 ---
 
