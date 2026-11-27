@@ -1,11 +1,14 @@
-import { API_ERROR_CODES, USAGE_SCENES } from '@fanxiaoshuo/shared';
+import { API_ERROR_CODES, USAGE_SCENES, type AgentRole } from '@fanxiaoshuo/shared';
 import {
+  embed as aiEmbed,
+  embedMany as aiEmbedMany,
   generateText as aiGenerateText,
   streamText as aiStreamText,
+  type EmbeddingModel,
   type LanguageModel,
   type ModelMessage,
 } from 'ai';
-import { createLanguageModel } from './provider-factory.js';
+import { createEmbeddingModel, createLanguageModel } from './provider-factory.js';
 import {
   BudgetExceededError,
   ModelGatewayError,
@@ -16,6 +19,7 @@ import {
   buildModelRef,
   buildSuccessUsageLog,
   emitUsageLog,
+  summarizeEmbeddingUsage,
   summarizeUsage,
   truncatePreview,
   type RawTokenUsage,
@@ -23,6 +27,10 @@ import {
 import {
   CONNECTIVITY_TEST_PROMPT,
   type BudgetContext,
+  type GatewayEmbedManyParams,
+  type GatewayEmbedManyResult,
+  type GatewayEmbedTextParams,
+  type GatewayEmbedTextResult,
   type GatewayGenerateTextParams,
   type GatewayGenerateTextResult,
   type GatewayStreamTextParams,
@@ -54,6 +62,11 @@ export interface ModelGatewayOptions {
    * 省略时使用内置 `createLanguageModel`。
    */
   readonly createLanguageModel?: (config: ResolvedModelConfig) => LanguageModel;
+  /**
+   * 向量模型工厂覆盖（测试注入 Mock 向量模型 / 未来接入自定义向量网关）。
+   * 省略时使用内置 `createEmbeddingModel`（Change 8）。
+   */
+  readonly createEmbeddingModel?: (config: ResolvedModelConfig) => EmbeddingModel;
 }
 
 /**
@@ -70,17 +83,32 @@ export class ModelGateway {
   private readonly defaultBudgetContext?: BudgetContext;
   private readonly defaultTimeoutMs: number;
   private readonly modelFactory: (config: ResolvedModelConfig) => LanguageModel;
+  private readonly embeddingModelFactory: (config: ResolvedModelConfig) => EmbeddingModel;
 
   constructor(options: ModelGatewayOptions = {}) {
     this.usageLogger = options.usageLogger;
     this.defaultBudgetContext = options.defaultBudgetContext;
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_GENERATE_TIMEOUT_MS;
     this.modelFactory = options.createLanguageModel ?? createLanguageModel;
+    this.embeddingModelFactory = options.createEmbeddingModel ?? createEmbeddingModel;
   }
 
   /** 按配置创建 AI SDK LanguageModel（供高级场景直接复用）。 */
   createLanguageModel(config: ResolvedModelConfig): LanguageModel {
     return this.modelFactory(config);
+  }
+
+  /**
+   * 按配置创建 AI SDK EmbeddingModel（Change 8）。
+   *
+   * @throws {ModelGatewayError} 供应商协议不支持 Embedding（如 Anthropic）
+   */
+  createEmbeddingModel(config: ResolvedModelConfig): EmbeddingModel {
+    try {
+      return this.embeddingModelFactory(config);
+    } catch (error) {
+      throw toModelGatewayError(error, [config.apiKey]);
+    }
   }
 
   /**
@@ -244,6 +272,209 @@ export class ModelGateway {
   }
 
   /**
+   * 单条文本向量化（Change 8）。
+   *
+   * 与 `generateText` 对齐：预算熔断 → 超时/取消 → 上游调用 → Token 计量与费用估算
+   * → 成功用量日志落盘；失败一律脱敏落盘后再抛出，绝不泄露明文 API Key。
+   *
+   * @throws {ModelGatewayError} 入参非法 / 上游错误（已脱敏、已分类）
+   * @throws {BudgetExceededError} 预算已耗尽（调用未发出）
+   */
+  async embedText(params: GatewayEmbedTextParams): Promise<GatewayEmbedTextResult> {
+    const { config } = params;
+    const role = params.role ?? null;
+    const scene = params.scene ?? USAGE_SCENES.memoryEmbed;
+    const usageLogger = params.usageLogger ?? this.usageLogger;
+    const startedAt = Date.now();
+
+    if (typeof params.value !== 'string' || params.value.trim().length === 0) {
+      throw new ModelGatewayError('embedText 需要非空文本（空字符串无法生成语义向量）。', {
+        category: 'PROVIDER_ERROR',
+        code: API_ERROR_CODES.VALIDATION_ERROR,
+      });
+    }
+
+    this.assertBudget(params.budgetContext ?? this.defaultBudgetContext);
+
+    const timeoutMs = params.timeoutMs ?? this.defaultTimeoutMs;
+    const timeout = createTimeoutController(timeoutMs, params.abortSignal);
+
+    let response: Awaited<ReturnType<typeof aiEmbed>>;
+    try {
+      const model = params.embeddingModelOverride ?? this.embeddingModelFactory(config);
+      response = await aiEmbed({
+        model,
+        value: params.value,
+        maxRetries: 0,
+        abortSignal: timeout.signal,
+      });
+    } catch (error) {
+      throw await this.captureEmbeddingFailure({
+        config,
+        role,
+        scene,
+        usageLogger,
+        startedAt,
+        timeoutMs,
+        timedOut: timeout.didTimeout(),
+        error,
+      });
+    } finally {
+      timeout.cleanup();
+    }
+
+    const latencyMs = Date.now() - startedAt;
+    const usage = summarizeEmbeddingUsage(response.usage, config);
+    const usageLog = buildSuccessUsageLog({ config, role, scene, usage, latencyMs });
+
+    await this.persistUsageOrThrow(usageLogger, usageLog);
+
+    const embedding = [...response.embedding];
+
+    return {
+      embedding,
+      dimensions: embedding.length,
+      latencyMs,
+      modelRef: buildModelRef(config),
+      ...usage,
+      usageLog,
+    };
+  }
+
+  /**
+   * 批量文本向量化（Change 8）：设定卡 / 章节摘要向量索引重建使用。
+   *
+   * 空数组直接返回零用量结果，**不发起任何上游请求**（也无需消耗预算）；
+   * 非空数组完整走预算 / 超时 / 计量 / 脱敏落盘流程。
+   *
+   * @throws {ModelGatewayError} 上游错误（已脱敏、已分类）
+   * @throws {BudgetExceededError} 预算已耗尽（调用未发出）
+   */
+  async embedMany(params: GatewayEmbedManyParams): Promise<GatewayEmbedManyResult> {
+    const { config } = params;
+    const role = params.role ?? null;
+    const scene = params.scene ?? USAGE_SCENES.memoryEmbed;
+    const usageLogger = params.usageLogger ?? this.usageLogger;
+    const modelRef = buildModelRef(config);
+
+    if (params.values.length === 0) {
+      return {
+        embeddings: [],
+        dimensions: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        estimatedCostUsd: 0,
+        latencyMs: 0,
+        modelRef,
+        usageLog: buildSuccessUsageLog({
+          config,
+          role,
+          scene,
+          usage: { inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 },
+          latencyMs: 0,
+        }),
+      };
+    }
+
+    const startedAt = Date.now();
+    this.assertBudget(params.budgetContext ?? this.defaultBudgetContext);
+
+    const timeoutMs = params.timeoutMs ?? this.defaultTimeoutMs;
+    const timeout = createTimeoutController(timeoutMs, params.abortSignal);
+
+    let response: Awaited<ReturnType<typeof aiEmbedMany>>;
+    try {
+      const model = params.embeddingModelOverride ?? this.embeddingModelFactory(config);
+      response = await aiEmbedMany({
+        model,
+        values: [...params.values],
+        maxRetries: 0,
+        abortSignal: timeout.signal,
+      });
+    } catch (error) {
+      throw await this.captureEmbeddingFailure({
+        config,
+        role,
+        scene,
+        usageLogger,
+        startedAt,
+        timeoutMs,
+        timedOut: timeout.didTimeout(),
+        error,
+      });
+    } finally {
+      timeout.cleanup();
+    }
+
+    const latencyMs = Date.now() - startedAt;
+    const usage = summarizeEmbeddingUsage(response.usage, config);
+    const usageLog = buildSuccessUsageLog({ config, role, scene, usage, latencyMs });
+
+    await this.persistUsageOrThrow(usageLogger, usageLog);
+
+    const embeddings = response.embeddings.map((embedding) => [...embedding]);
+
+    return {
+      embeddings,
+      dimensions: embeddings[0]?.length ?? 0,
+      latencyMs,
+      modelRef,
+      ...usage,
+      usageLog,
+    };
+  }
+
+  /**
+   * 向量模型一键连通性测试：真实调用一次轻量 Embedding 并落盘审计日志。
+   * 永远返回结构化结果（不抛错），成功时在 `replyPreview` 回传向量维度。
+   */
+  async testEmbeddingConnectivity(
+    config: ResolvedModelConfig,
+    options: TestConnectivityOptions = {},
+  ): Promise<TestModelResponse> {
+    const startedAt = Date.now();
+    const timeoutMs = options.timeoutMs ?? DEFAULT_CONNECTIVITY_TIMEOUT_MS;
+
+    try {
+      const result = await this.embedText({
+        config,
+        value: CONNECTIVITY_TEST_PROMPT,
+        scene: USAGE_SCENES.memoryEmbed,
+        role: null,
+        timeoutMs,
+        ...(options.usageLogger === undefined ? {} : { usageLogger: options.usageLogger }),
+        ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+        ...(options.embeddingModelOverride === undefined
+          ? {}
+          : { embeddingModelOverride: options.embeddingModelOverride }),
+      });
+
+      return {
+        success: true,
+        replyPreview: `向量连通正常（维度 ${result.dimensions}）`,
+        latencyMs: result.latencyMs,
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        estimatedCostUsd: result.estimatedCostUsd,
+        errorCode: null,
+        errorMessage: null,
+      };
+    } catch (error) {
+      const gatewayError = toModelGatewayError(error, [config.apiKey]);
+      return {
+        success: false,
+        replyPreview: null,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        inputTokens: 0,
+        outputTokens: 0,
+        estimatedCostUsd: 0,
+        errorCode: gatewayError.code,
+        errorMessage: sanitizeErrorMessage(gatewayError, [config.apiKey]),
+      };
+    }
+  }
+
+  /**
    * 一键连通性测试：真实调用一次轻量 Prompt，并落盘审计日志。
    * 永远返回结构化结果（不抛错），错误信息已脱敏。
    */
@@ -293,6 +524,42 @@ export class ModelGateway {
         errorMessage: sanitizeErrorMessage(gatewayError, [config.apiKey]),
       };
     }
+  }
+
+  /** 向量调用失败的统一脱敏上报（返回错误对象，由调用方抛出以保留 `finally` 语义）。 */
+  private async captureEmbeddingFailure(options: {
+    readonly config: ResolvedModelConfig;
+    readonly role: AgentRole | null;
+    readonly scene: string;
+    readonly usageLogger: UsageLogger | undefined;
+    readonly startedAt: number;
+    readonly timeoutMs: number;
+    readonly timedOut: boolean;
+    readonly error: unknown;
+  }): Promise<ModelGatewayError> {
+    const gatewayError = options.timedOut
+      ? new ModelGatewayError(
+          `上游向量请求超时（${options.timeoutMs}ms），已终止本次调用。`,
+          { category: 'PROVIDER_TIMEOUT', cause: options.error },
+        )
+      : toModelGatewayError(options.error, [options.config.apiKey]);
+
+    const failureLog = buildFailureUsageLog({
+      config: options.config,
+      role: options.role,
+      scene: options.scene,
+      latencyMs: Date.now() - options.startedAt,
+      errorCode: gatewayError.code,
+      errorMessage: sanitizeErrorMessage(gatewayError, [options.config.apiKey]),
+    });
+    // 日志写入失败不能覆盖上游原始错误（否则排查方向被误导）。
+    try {
+      await emitUsageLog(options.usageLogger, failureLog);
+    } catch {
+      // 由注入方负责告警；此处保留原始上游错误。
+    }
+
+    return gatewayError;
   }
 
   /** 预算熔断前置检查。 */

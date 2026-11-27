@@ -15,6 +15,11 @@ export interface RawTokenUsage {
   readonly outputTokens?: number | null | undefined;
 }
 
+/** AI SDK 的 `EmbeddingModelUsage` 兼容投影（仅取网关需要的 Token 字段）。 */
+export interface RawEmbeddingUsage {
+  readonly tokens?: number | null | undefined;
+}
+
 /** 把上游可能为 `undefined` / 小数的 Token 数归一化为非负整数。 */
 export function normalizeTokenCount(value: number | null | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
@@ -36,6 +41,24 @@ export function summarizeUsage(
     estimatedCostUsd: calculateEstimatedCostUsd(
       inputTokens,
       outputTokens,
+      config.inputPricePer1m,
+      config.outputPricePer1m,
+    ),
+  };
+}
+
+/** 从 AI SDK Embedding usage 中提取 Token 数并计算费用（Embedding 无输出 Token）。 */
+export function summarizeEmbeddingUsage(
+  usage: RawEmbeddingUsage | null | undefined,
+  config: ResolvedModelConfig,
+): GatewayUsageSummary {
+  const inputTokens = normalizeTokenCount(usage?.tokens);
+  return {
+    inputTokens,
+    outputTokens: 0,
+    estimatedCostUsd: calculateEstimatedCostUsd(
+      inputTokens,
+      0,
       config.inputPricePer1m,
       config.outputPricePer1m,
     ),

@@ -765,3 +765,313 @@ describe('Mastra 单章批量工作流 · 多模板编排', () => {
     });
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/*              Change 8：deep_audit 四阶段深度质检流 + 账本自动校准             */
+/* -------------------------------------------------------------------------- */
+
+const AUDIT_PASS_JSON = JSON.stringify({
+  overallScore: 88,
+  passed: true,
+  dimensions: {
+    consistency: 90,
+    pacing: 86,
+    characterVoice: 88,
+    hookStrength: 92,
+    proseQuality: 84,
+  },
+  summary: '节奏紧凑，钩子有效。',
+  issues: ['第3段环境描写略长'],
+});
+
+const AUDIT_FAIL_JSON = JSON.stringify({
+  overallScore: 62,
+  passed: false,
+  dimensions: {
+    consistency: 70,
+    pacing: 52,
+    characterVoice: 64,
+    hookStrength: 60,
+    proseQuality: 66,
+  },
+  summary: '节奏拖沓，钩子偏弱。',
+  issues: ['中段推进过慢'],
+});
+
+const LEDGER_JSON = JSON.stringify({
+  updates: [
+    {
+      entryType: 'character_state',
+      entityName: '沈青梧',
+      status: 'progressed',
+      summary: '左肩骨裂仍强撑，心境转冷。',
+      evidence: '他按住左肩，指节发白。',
+    },
+    {
+      entryType: 'foreshadowing',
+      entityName: '断剑第二式',
+      status: 'planted',
+      summary: '夜里自行鸣响，剑身浮出第二个名字。',
+      evidence: '断剑浮出第二个名字。',
+    },
+  ],
+});
+
+const DEEP_AUDIT_LEDGER_INPUT = [
+  {
+    id: 'ledger-1',
+    entryType: 'foreshadowing' as const,
+    entityName: '断剑缺口',
+    status: 'planted' as const,
+    summary: '剑身缺口来历不明。',
+  },
+];
+
+describe('deep_audit 四阶段深度质检流（Change 8）', () => {
+  it('串起细纲→执笔→编辑精修→五维审校→摘要→账本校准，并产出 auditReport / ledgerUpdates', async () => {
+    const showrunner = createScriptedModel([OUTLINE_JSON]);
+    const draft = '初稿：沈青梧提剑上山，山风灌满衣袖。';
+    const edited = '精修稿：沈青梧提剑上山，衣袖被山风灌得鼓起，只说了三个字——「我来问剑。」';
+    const writer = createScriptedModel([draft, edited]);
+    const critic = createScriptedModel([AUDIT_PASS_JSON]);
+    const lorekeeper = createScriptedModel([SUMMARY_JSON, LEDGER_JSON]);
+    const { runtime, records } = createHarness();
+
+    const stages: WorkflowStepStage[] = [];
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        config: {
+          ...WORKFLOW_CONFIG,
+          template: 'deep_audit',
+          enableCritic: true,
+          enableSummary: true,
+          maxReworkRounds: 1,
+        },
+        storyLedger: DEEP_AUDIT_LEDGER_INPUT,
+      }),
+      withOverrides(
+        {
+          onStageChange: (stage) => {
+            stages.push(stage);
+          },
+        },
+        { showrunner, writer, critic, lorekeeper },
+      ),
+    );
+
+    // 四阶段 + 摘要阶段全部按顺序发出
+    expect(stages).toEqual([
+      'planning',
+      'writing',
+      'editing',
+      'reviewing',
+      'summarizing',
+      'reconciling',
+      'done',
+    ]);
+
+    expect(records.map((record) => record.scene)).toEqual([
+      'outline-plan',
+      'chapter-write',
+      'chapter-edit',
+      'chapter-review',
+      'lore-extract',
+      'memory-reconcile',
+    ]);
+    expect(records[2]?.role).toBe('writer');
+    expect(records[3]?.role).toBe('critic');
+    expect(records[5]?.role).toBe('lorekeeper');
+
+    // 精修稿覆盖初稿
+    expect(result.contentText).toBe(edited);
+    expect(result.reworkCount).toBe(0);
+
+    // 五维报告与既有 critic 字段双写
+    expect(result.auditReport).not.toBeNull();
+    expect(result.auditReport?.overallScore).toBe(88);
+    expect(result.auditReport?.passed).toBe(true);
+    expect(result.auditReport?.dimensions).toEqual({
+      consistency: 90,
+      pacing: 86,
+      characterVoice: 88,
+      hookStrength: 92,
+      proseQuality: 84,
+    });
+    expect(result.auditReport?.summary).toBe('节奏紧凑，钩子有效。');
+    expect(result.auditReport?.issues).toEqual(['第3段环境描写略长']);
+    expect(result.auditReport?.ledgerUpdatesCount).toBe(2);
+
+    expect(result.criticReview?.score).toBe(88);
+    expect(result.criticReview?.passed).toBe(true);
+
+    // 账本增量产出
+    expect(result.ledgerUpdates).toHaveLength(2);
+    expect(result.ledgerUpdates[0]).toEqual({
+      entryType: 'character_state',
+      entityName: '沈青梧',
+      status: 'progressed',
+      summary: '左肩骨裂仍强撑，心境转冷。',
+      evidence: '他按住左肩，指节发白。',
+    });
+
+    // 摘要仍可正常解析
+    expect(result.extractedSummary?.keyEvents).toEqual([
+      '上山问剑',
+      '败于内门师兄',
+      '悟出断剑第二式',
+    ]);
+
+    // 执笔提示词注入了账本上下文
+    const writePrompt = JSON.stringify(writer.doGenerateCalls[0]?.prompt ?? []);
+    expect(writePrompt).toContain('人物状态与伏笔账本');
+    expect(writePrompt).toContain('断剑缺口');
+
+    // 编辑精修提示词携带初稿全文与「严禁删减篇幅」纪律
+    const editPrompt = JSON.stringify(writer.doGenerateCalls[1]?.prompt ?? []);
+    expect(editPrompt).toContain(draft);
+    expect(editPrompt).toContain('严禁删减剧情段落');
+
+    // 审校提示词要求五维 JSON
+    const criticPrompt = JSON.stringify(critic.doGenerateCalls[0]?.prompt ?? []);
+    expect(criticPrompt).toContain('proseQuality');
+    expect(criticPrompt).toContain(edited);
+  });
+
+  it('五维审校不及格时把弱项维度注入返工循环，复审通过后收敛', async () => {
+    const showrunner = createScriptedModel([OUTLINE_JSON]);
+    const draft = '初稿：沈青梧提剑上山。';
+    const edited = '精修稿：沈青梧提剑上山，山风灌满衣袖。';
+    const reworked = '返工稿：沈青梧一步跨上石阶，山风灌满衣袖，只说了三个字——「我来问剑。」';
+    const writer = createScriptedModel([draft, edited, reworked]);
+    const critic = createScriptedModel([AUDIT_FAIL_JSON, AUDIT_PASS_JSON]);
+    const lorekeeper = createScriptedModel([SUMMARY_JSON, LEDGER_JSON]);
+    const { runtime } = createHarness();
+
+    const stages: WorkflowStepStage[] = [];
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        config: {
+          ...WORKFLOW_CONFIG,
+          template: 'deep_audit',
+          enableCritic: true,
+          enableSummary: true,
+          maxReworkRounds: 1,
+          minPassScore: 75,
+        },
+      }),
+      withOverrides(
+        {
+          onStageChange: (stage) => {
+            stages.push(stage);
+          },
+        },
+        { showrunner, writer, critic, lorekeeper },
+      ),
+    );
+
+    expect(stages).toEqual([
+      'planning',
+      'writing',
+      'editing',
+      'reviewing',
+      'reworking',
+      'reviewing',
+      'summarizing',
+      'reconciling',
+      'done',
+    ]);
+    expect(result.reworkCount).toBe(1);
+    expect(result.contentText).toBe(reworked);
+    expect(writer.doGenerateCalls).toHaveLength(3);
+
+    // 最终报告以复审结果为准
+    expect(result.auditReport?.overallScore).toBe(88);
+    expect(result.auditReport?.passed).toBe(true);
+    expect(result.auditReport?.ledgerUpdatesCount).toBe(2);
+
+    // 返工提示词包含弱项维度与问题清单
+    const reworkPrompt = JSON.stringify(writer.doGenerateCalls[2]?.prompt ?? []);
+    expect(reworkPrompt).toContain('叙事节奏');
+    expect(reworkPrompt).toContain('及格线 75');
+    expect(reworkPrompt).toContain('中段推进过慢');
+  });
+
+  it('未开启审校时 auditReport 为 null，但账本校准照常执行', async () => {
+    const showrunner = createScriptedModel([OUTLINE_JSON]);
+    const writer = createScriptedModel([
+      '初稿：沈青梧提剑上山。',
+      '精修稿：沈青梧提剑上山，山风灌满衣袖。',
+    ]);
+    const lorekeeper = createScriptedModel([LEDGER_JSON]);
+    const { runtime, records } = createHarness();
+
+    const stages: WorkflowStepStage[] = [];
+    const result = await runtime.runBatchChapterWorkflow(
+      buildInput('full_pipeline', {
+        config: {
+          ...WORKFLOW_CONFIG,
+          template: 'deep_audit',
+          enableCritic: false,
+          enableSummary: false,
+        },
+      }),
+      withOverrides(
+        {
+          onStageChange: (stage) => {
+            stages.push(stage);
+          },
+        },
+        { showrunner, writer, lorekeeper },
+      ),
+    );
+
+    expect(stages).toEqual(['planning', 'writing', 'editing', 'reconciling', 'done']);
+    expect(records.map((record) => record.scene)).toEqual([
+      'outline-plan',
+      'chapter-write',
+      'chapter-edit',
+      'memory-reconcile',
+    ]);
+    expect(result.auditReport).toBeNull();
+    expect(result.criticReview).toBeNull();
+    expect(result.ledgerUpdates).toHaveLength(2);
+    expect(result.extractedSummary).toBeNull();
+  });
+
+  it('编辑精修阶段触及预算上限时熔断，不再执行审校与校准', async () => {
+    const showrunner = createScriptedModel([OUTLINE_JSON]);
+    const draft = '初稿：沈青梧提剑上山。';
+    const writer = createScriptedModel([draft, '精修稿：不应被调用']);
+    const critic = createScriptedModel([AUDIT_PASS_JSON]);
+    const lorekeeper = createScriptedModel([SUMMARY_JSON, LEDGER_JSON]);
+    const { runtime } = createHarness();
+
+    const input = buildInput('full_pipeline', {
+      config: {
+        ...WORKFLOW_CONFIG,
+        template: 'deep_audit',
+        enableCritic: true,
+        enableSummary: true,
+      },
+      // 一次调用 $0.00045：细纲 + 初稿后已花 $0.0009，编辑精修前即被熔断
+      budget: { maxCostUsd: 0.00089, spentCostUsd: 0 },
+    });
+
+    let caught: unknown;
+    try {
+      await runtime.runBatchChapterWorkflow(
+        input,
+        withOverrides({}, { showrunner, writer, critic, lorekeeper }),
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(BudgetExceededError);
+    expect((caught as BudgetExceededError).code).toBe('BUDGET_EXCEEDED');
+    // 只写完初稿：精修、审校、摘要、校准一次都没发出
+    expect(writer.doGenerateCalls).toHaveLength(1);
+    expect(critic.doGenerateCalls).toHaveLength(0);
+    expect(lorekeeper.doGenerateCalls).toHaveLength(0);
+  });
+});

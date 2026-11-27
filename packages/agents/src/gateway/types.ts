@@ -163,6 +163,69 @@ export interface TestConnectivityOptions {
   readonly abortSignal?: AbortSignal;
   /** 测试注入用 Mock 模型 */
   readonly languageModelOverride?: import('ai').LanguageModel;
+  /**
+   * 测试注入用 Mock 向量模型（Change 8 `testEmbeddingConnectivity`）。
+   * 可选字段，省略时与既有行为 100% 一致（100% 向后兼容）。
+   */
+  readonly embeddingModelOverride?: import('ai').EmbeddingModel;
+}
+
+/** 向量调用的公共选项（与 `GatewayCallOptions` 解耦，避免把温度 / 输出上限带进 Embedding）。 */
+export interface GatewayEmbeddingCallOptions {
+  /** 写书角色（用于用量日志归属）；向量化通常传 null / 省略 */
+  readonly role?: AgentRole | null;
+  /** 业务场景，默认 `memory-embed` */
+  readonly scene?: string;
+  /** 超时毫秒数；省略时使用网关默认值 */
+  readonly timeoutMs?: number;
+  /** 外部取消信号（与超时信号合并） */
+  readonly abortSignal?: AbortSignal;
+  /** 预算上下文（省略时使用网关默认预算） */
+  readonly budgetContext?: BudgetContext;
+  /** 覆盖网关构造时注入的用量日志回调 */
+  readonly usageLogger?: UsageLogger;
+  /**
+   * 测试注入用：直接使用指定 AI SDK EmbeddingModel，跳过 `createEmbeddingModel(config)`。
+   * 生产代码不应传入。
+   */
+  readonly embeddingModelOverride?: import('ai').EmbeddingModel;
+}
+
+/** `ModelGateway.embedText` 入参。 */
+export interface GatewayEmbedTextParams extends GatewayEmbeddingCallOptions {
+  readonly config: ResolvedModelConfig;
+  /** 待向量化的单条文本（空字符串视为非法入参） */
+  readonly value: string;
+}
+
+/** `ModelGateway.embedText` 返回值。 */
+export interface GatewayEmbedTextResult extends GatewayUsageSummary {
+  /** 向量（与上游返回顺序 / 维度一致） */
+  readonly embedding: number[];
+  /** 向量维度（= `embedding.length`，供模型自检与前端展示） */
+  readonly dimensions: number;
+  readonly latencyMs: number;
+  /** `provider/modelId` 快照 */
+  readonly modelRef: string;
+  /** 本次调用对应的用量日志记录（已脱敏，可直接落盘核对） */
+  readonly usageLog: UsageLogRecordInput;
+}
+
+/** `ModelGateway.embedMany` 入参。 */
+export interface GatewayEmbedManyParams extends GatewayEmbeddingCallOptions {
+  readonly config: ResolvedModelConfig;
+  /** 待批量向量化的文本（空数组不会发起上游请求） */
+  readonly values: readonly string[];
+}
+
+/** `ModelGateway.embedMany` 返回值（`embeddings` 顺序与入参 `values` 严格一致）。 */
+export interface GatewayEmbedManyResult extends GatewayUsageSummary {
+  readonly embeddings: number[][];
+  /** 向量维度（空数组时为 0） */
+  readonly dimensions: number;
+  readonly latencyMs: number;
+  readonly modelRef: string;
+  readonly usageLog: UsageLogRecordInput;
 }
 
 /** 连通性测试使用的轻量 Prompt。 */

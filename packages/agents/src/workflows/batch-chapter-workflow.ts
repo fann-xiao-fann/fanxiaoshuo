@@ -5,11 +5,14 @@ import {
   DEFAULT_WORKFLOW_SEGMENT_COUNT,
   MAX_WORKFLOW_SEGMENT_COUNT,
   MIN_WORKFLOW_SEGMENT_COUNT,
+  WORKFLOW_AUDIT_DIMENSION_LABELS,
   scanAiCliches,
   USAGE_SCENES,
   type AgentRole,
   type ChapterBlueprint,
   type ReferencePlatform,
+  type WorkflowAuditDimensions,
+  type WorkflowAuditReport,
   type WorkflowDeslopReport,
   type WorkflowMode,
   type WorkflowRunConfig,
@@ -24,6 +27,7 @@ import {
   type ContextBookOutlineInput,
   type ContextPrevChapterInput,
   type ContextRecentSummaryInput,
+  type ContextStoryLedgerInput,
 } from '../context/context-assembler.js';
 import type { ContextKnowledgeCardInput } from '../context/card-recall.js';
 import type { ContextReferenceBlueprintInput } from '../context/reference-blueprint.js';
@@ -43,6 +47,15 @@ import {
   parseExtractedSummary,
   type ParsedExtractedSummary,
 } from '../prompts/chapter-writer.js';
+import {
+  buildChapterEditorPrompts,
+  buildDeepAuditCriticPrompts,
+  buildLedgerReconcilePrompts,
+  parseDeepAuditReview,
+  parseLedgerReconciliation,
+  type ParsedDeepAuditReview,
+  type ParsedLedgerUpdate,
+} from '../prompts/deep-audit.js';
 import {
   buildDeslopPrompts,
   buildPlatformFlavorDirective,
@@ -132,6 +145,17 @@ export interface BatchChapterWorkflowInput {
   readonly referenceBlueprint?: ContextReferenceBlueprintInput | null;
   readonly cards?: readonly ContextKnowledgeCardInput[];
   readonly recentSummaries?: readonly ContextRecentSummaryInput[];
+  /**
+   * 人物状态与伏笔账本（Change 8，可省）。
+   * 省略时与 Change 4–7 的行为 100% 一致；传入后会注入 `story-ledger` 上下文分段，
+   * 并作为 `deep_audit` 编辑精修 / 五维审校 / 账本校准的事实依据。
+   */
+  readonly storyLedger?: readonly ContextStoryLedgerInput[];
+  /**
+   * 本章查询向量（Change 8，可省）。与摘要 / 设定卡向量同维度时参与混合语义召回；
+   * `null` 或省略时静默降级为纯关键词召回。
+   */
+  readonly queryEmbedding?: readonly number[] | null;
   readonly prevChapter?: ContextPrevChapterInput | null;
   readonly chapter: BatchChapterWorkflowChapterInput;
   readonly config: WorkflowRunConfig;
@@ -184,6 +208,10 @@ export interface BatchChapterWorkflowOutput {
   readonly reworkCount: number;
   readonly criticReview: ParsedCriticReview | null;
   readonly extractedSummary: ParsedExtractedSummary | null;
+  /** 五维深度审校报告（仅 `deep_audit` 且启用审校时产出，其余模板为 null） */
+  readonly auditReport: WorkflowAuditReport | null;
+  /** 记忆管家产出的账本增量（非 `deep_audit` / 未校准时为空数组） */
+  readonly ledgerUpdates: readonly ParsedLedgerUpdate[];
   /** 去 AI 味前后对比报告（未开启去味或正文为空时为 null） */
   readonly deslopReport: WorkflowDeslopReport | null;
   readonly inputTokens: number;
@@ -231,7 +259,11 @@ export interface BatchChapterRunState {
   contentText: string | null;
   reworkCount: number;
   criticReview: ParsedCriticReview | null;
+  /** `deep_audit` 五维审校报告（与其 `criticReview` 同步填充） */
+  auditReport: WorkflowAuditReport | null;
   extractedSummary: ParsedExtractedSummary | null;
+  /** `deep_audit` 记忆管家产出的账本增量 */
+  ledgerUpdates: ParsedLedgerUpdate[];
   deslopReport: WorkflowDeslopReport | null;
   inputTokens: number;
   outputTokens: number;
@@ -337,6 +369,8 @@ function buildOutput(state: BatchChapterRunState): BatchChapterWorkflowOutput {
     reworkCount: state.reworkCount,
     criticReview: state.criticReview,
     extractedSummary: state.extractedSummary,
+    auditReport: state.auditReport,
+    ledgerUpdates: [...state.ledgerUpdates],
     deslopReport: state.deslopReport,
     inputTokens: state.inputTokens,
     outputTokens: state.outputTokens,
@@ -401,6 +435,46 @@ function resolveSceneBeats(
   const beats = blueprint.sceneBeats.map((beat) => beat.trim()).filter((beat) => beat.length > 0);
   if (beats.length > 0) return beats;
   return buildStandardSceneBeats(segmentCount);
+}
+
+/** 返工指令中保留的审校问题条数上限（与 `workflowStepDtoSchema.criticIssues` 对齐）。 */
+const MAX_DEEP_AUDIT_REWORK_ISSUES = 15;
+
+/**
+ * 把五维审校结论投影为 Change 4 既有的 `ParsedCriticReview`（100% 向后兼容）。
+ *
+ * 作用：`criticScore` / `criticPassed` / `criticSummary` / `criticIssues` 等既有字段继续可用，
+ * 同时把「低于及格线的弱项维度」显式转成返工指令交给 `buildChapterReworkPrompts`。
+ */
+function toCriticReview(
+  review: ParsedDeepAuditReview,
+  minPassScore: number,
+): ParsedCriticReview {
+  const dimensionKeys = Object.keys(review.dimensions) as (keyof WorkflowAuditDimensions)[];
+  const dimensionDigest = dimensionKeys
+    .map((key) => `${WORKFLOW_AUDIT_DIMENSION_LABELS[key]} ${review.dimensions[key]}`)
+    .join(' / ');
+  const weakDimensions = dimensionKeys
+    .filter((key) => review.dimensions[key] < minPassScore)
+    .map(
+      (key) =>
+        `【${WORKFLOW_AUDIT_DIMENSION_LABELS[key]}】仅 ${review.dimensions[key]} 分（及格线 ${minPassScore}），需重点修正。`,
+    );
+
+  const summaryLines = [review.summary, `五维得分：${dimensionDigest}`].filter(
+    (line) => line.trim().length > 0,
+  );
+
+  return {
+    score: review.overallScore,
+    passed: review.passed,
+    summary: summaryLines.join('\n'),
+    issues: [...weakDimensions, ...review.issues].slice(0, MAX_DEEP_AUDIT_REWORK_ISSUES),
+    reworkGuidance:
+      weakDimensions.length > 0
+        ? `优先修复以下弱项维度：${weakDimensions.join(' ')}`
+        : '按审校问题清单逐条定向修订，保持剧情事实与篇幅不变。',
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -650,6 +724,93 @@ export function createBatchChapterWorkflow(
   }
 
   /**
+   * `deep_audit` 五维审校返工循环。
+   *
+   * 与 Change 4 的 `runReviewLoop` 共享同一套安全骨架（每轮先 `stopIfRequested`、
+   * 透传实时预算），差异在于：
+   * - 使用五维结构化审校 Prompt + `parseDeepAuditReview`；
+   * - 同步写回 `state.auditReport`（五维得分）与 `state.criticReview`（既有字段兼容）；
+   * - 未及格时把弱项维度与问题注入 `buildChapterReworkPrompts` 触发返工。
+   *
+   * @returns 最终正文；`null` 表示循环内被暂停 / 取消中断
+   */
+  async function runDeepAuditReviewLoop(
+    state: BatchChapterRunState,
+    context: ReviewLoopContext,
+  ): Promise<string | null> {
+    const input = state.input;
+    const minPassScore = input.config.minPassScore;
+    const maxReworkRounds = Math.max(0, input.config.maxReworkRounds);
+    let contentText = context.contentText;
+    let iterations = 0;
+
+    while (iterations < MAX_REVIEW_LOOP_ITERATIONS) {
+      iterations += 1;
+
+      if (await stopIfRequested(state)) return null;
+
+      await notifyStage(state, 'reviewing');
+
+      const rawReview = await generateForRole(
+        state,
+        'critic',
+        USAGE_SCENES.chapterReview,
+        buildDeepAuditCriticPrompts({
+          bookTitle: input.book.title,
+          chapterTitle: input.chapter.title,
+          contentText,
+          minPassScore,
+          bookOutline: input.bookOutline ?? null,
+          cards: input.cards ?? [],
+          ...(input.storyLedger === undefined ? {} : { storyLedger: input.storyLedger }),
+          recentSummaries: input.recentSummaries ?? [],
+          chapterOutline: context.outline || null,
+          ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
+        }),
+      );
+
+      const review = parseDeepAuditReview(rawReview, minPassScore);
+      state.auditReport = {
+        overallScore: review.overallScore,
+        passed: review.passed,
+        dimensions: review.dimensions,
+        summary: review.summary,
+        issues: [...review.issues],
+        ledgerUpdatesCount: state.ledgerUpdates.length,
+      };
+      state.criticReview = toCriticReview(review, minPassScore);
+
+      if (review.passed) return contentText;
+      if (state.reworkCount >= maxReworkRounds) return contentText;
+      if (await stopIfRequested(state)) return null;
+
+      state.reworkCount += 1;
+      await notifyStage(state, 'reworking', {
+        reworkCount: state.reworkCount,
+        criticScore: review.overallScore,
+      });
+
+      const reworkPrompts = buildChapterReworkPrompts({
+        baseSystemPrompt: context.baseSystemPrompt,
+        baseUserPrompt: context.baseUserPrompt,
+        previousDraft: contentText,
+        review: toCriticReview(review, minPassScore),
+        round: state.reworkCount,
+        maxRounds: Math.max(1, maxReworkRounds),
+        chapterTitle: input.chapter.title,
+        ...(context.targetWords === undefined ? {} : { targetWords: context.targetWords }),
+      });
+
+      contentText = (
+        await generateForRole(state, 'writer', USAGE_SCENES.chapterWrite, reworkPrompts)
+      ).trim();
+      state.contentText = contentText;
+    }
+
+    return contentText;
+  }
+
+  /**
    * 去 AI 味定向精修（`viral_deslop` 强制 / `enableDeslop` 显式开启）。
    *
    * 流程：`scanAiCliches` 前置扫描 → `deslopping` 阶段定向重写 → 复扫生成前后对比报告。
@@ -729,7 +890,9 @@ export function createBatchChapterWorkflow(
         contentText: null,
         reworkCount: 0,
         criticReview: null,
+        auditReport: null,
         extractedSummary: null,
+        ledgerUpdates: [],
         deslopReport: null,
         inputTokens: 0,
         outputTokens: 0,
@@ -867,6 +1030,7 @@ export function createBatchChapterWorkflow(
           referenceBlueprint: input.referenceBlueprint ?? null,
           cards: input.cards ?? [],
           recentSummaries: input.recentSummaries ?? [],
+          ...(input.storyLedger === undefined ? {} : { storyLedger: input.storyLedger }),
           prevChapter: input.prevChapter ?? null,
           chapter: {
             title: input.chapter.title,
@@ -879,6 +1043,7 @@ export function createBatchChapterWorkflow(
             instruction,
             maxContextTokens: input.config.maxContextTokens,
             includeOutline: true,
+            queryEmbedding: input.queryEmbedding ?? null,
             ...(targetWords === undefined ? {} : { targetWords }),
           },
         });
@@ -911,14 +1076,53 @@ export function createBatchChapterWorkflow(
         // 分段起草途中被暂停 / 取消：保留已写内容，直接收敛。
         if (contentText === null) return;
 
+        // `deep_audit` 第二阶段：编辑逐句精修（事实零变更，只改写法与画面感）。
+        if (template === 'deep_audit') {
+          if (await stopIfRequested(state)) return;
+          await notifyStage(state, 'editing');
+
+          const edited = (
+            await generateForRole(
+              state,
+              'writer',
+              USAGE_SCENES.chapterEdit,
+              buildChapterEditorPrompts({
+                bookTitle: input.book.title,
+                chapterTitle: input.chapter.title,
+                contentText,
+                outline: outline || null,
+                ...(input.storyLedger === undefined ? {} : { storyLedger: input.storyLedger }),
+                referenceBlueprint: input.referenceBlueprint ?? null,
+                platformFlavor,
+                ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
+              }),
+            )
+          ).trim();
+
+          // 精修意外空输出时保留初稿，绝不把正文写成空字符串。
+          if (edited) {
+            contentText = edited;
+            state.contentText = edited;
+          }
+        }
+
         if (input.config.enableCritic) {
-          const reviewed = await runReviewLoop(state, {
-            baseSystemPrompt,
-            baseUserPrompt,
-            outline,
-            contentText,
-            targetWords,
-          });
+          const reviewed =
+            template === 'deep_audit'
+              ? await runDeepAuditReviewLoop(state, {
+                  baseSystemPrompt,
+                  baseUserPrompt,
+                  outline,
+                  contentText,
+                  targetWords,
+                })
+              : await runReviewLoop(state, {
+                  baseSystemPrompt,
+                  baseUserPrompt,
+                  outline,
+                  contentText,
+                  targetWords,
+                });
           if (reviewed === null) return;
           contentText = reviewed;
           state.contentText = contentText;
@@ -946,27 +1150,62 @@ export function createBatchChapterWorkflow(
       }
 
       await guarded(state, async () => {
+        const template = resolveTemplate(input);
+        const hasContent = (state.contentText ?? '').trim().length > 0;
         const shouldSummarize =
           input.mode !== 'outline_only' &&
           input.config.enableSummary &&
-          (state.contentText ?? '').trim().length > 0 &&
+          hasContent &&
           state.stoppedReason === null;
 
-        if (!shouldSummarize) return;
+        if (shouldSummarize) {
+          if (await stopIfRequested(state)) return;
+
+          await notifyStage(state, 'summarizing');
+
+          const prompts = buildSummaryExtractPrompts({
+            bookTitle: input.book.title,
+            chapterTitle: input.chapter.title,
+            contentText: state.contentText ?? '',
+            existingOutline: state.plannedOutline ?? input.chapter.outline ?? undefined,
+            ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
+          });
+
+          const raw = await generateForRole(state, 'lorekeeper', USAGE_SCENES.loreExtract, prompts);
+          state.extractedSummary = parseExtractedSummary(raw);
+        }
+
+        // `deep_audit` 第四阶段：记忆管家校准人物状态与伏笔账本。
+        const shouldReconcile =
+          template === 'deep_audit' &&
+          input.mode !== 'outline_only' &&
+          hasContent &&
+          state.stoppedReason === null;
+        if (!shouldReconcile) return;
         if (await stopIfRequested(state)) return;
 
-        await notifyStage(state, 'summarizing');
+        await notifyStage(state, 'reconciling');
 
-        const prompts = buildSummaryExtractPrompts({
-          bookTitle: input.book.title,
-          chapterTitle: input.chapter.title,
-          contentText: state.contentText ?? '',
-          existingOutline: state.plannedOutline ?? input.chapter.outline ?? undefined,
-          ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
-        });
+        const rawLedger = await generateForRole(
+          state,
+          'lorekeeper',
+          USAGE_SCENES.memoryReconcile,
+          buildLedgerReconcilePrompts({
+            bookTitle: input.book.title,
+            chapterTitle: input.chapter.title,
+            contentText: state.contentText ?? '',
+            existingLedger: input.storyLedger ?? [],
+            ...(input.config.instruction ? { instruction: input.config.instruction } : {}),
+          }),
+        );
 
-        const raw = await generateForRole(state, 'lorekeeper', USAGE_SCENES.loreExtract, prompts);
-        state.extractedSummary = parseExtractedSummary(raw);
+        state.ledgerUpdates = parseLedgerReconciliation(rawLedger);
+        if (state.auditReport !== null) {
+          state.auditReport = {
+            ...state.auditReport,
+            ledgerUpdatesCount: state.ledgerUpdates.length,
+          };
+        }
       });
 
       if (state.failure === null && state.stoppedReason === null) {
